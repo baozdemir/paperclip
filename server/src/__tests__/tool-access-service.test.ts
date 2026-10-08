@@ -21585,6 +21585,42 @@ describeEmbeddedPostgres("tool access service", () => {
     expect(repairedSecond).toMatchObject({ healthStatus: "healthy", healthMessage: "Connected", lastError: null });
   });
 
+  it("rechecks shared connections that need attention after a minute", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db);
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("still down"));
+    const create = (name: string) => service.createConnection(company.id, {
+      name,
+      transport: "mcp_remote",
+      config: { url: "https://fixture.example/mcp" },
+      enabled: true,
+      status: "active",
+    } as unknown as Parameters<typeof service.createConnection>[1]);
+    const failing = await create("Recently failed");
+    const healthy = await create("Recently healthy");
+    const personal = await create("Recently failed personal");
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000);
+    await db.update(toolConnections).set({ healthStatus: "error", healthCheckedAt: twoMinutesAgo })
+      .where(eq(toolConnections.id, failing.id));
+    await db.update(toolConnections).set({ healthStatus: "ok", healthCheckedAt: twoMinutesAgo })
+      .where(eq(toolConnections.id, healthy.id));
+    await db.update(toolConnections).set({ healthStatus: "error", healthCheckedAt: twoMinutesAgo, credentialPolicy: "per_user" })
+      .where(eq(toolConnections.id, personal.id));
+
+    const sweep = await service.sweepConnectionHealth();
+
+    expect(sweep).toMatchObject({ checked: 1, failedConnectionIds: [failing.id] });
+
+    // The running server checks health from per-connection deadlines, not from the sweep.
+    await db.update(toolConnections).set({ healthStatus: "error", healthCheckedAt: twoMinutesAgo })
+      .where(eq(toolConnections.id, failing.id));
+    const due = (await service.scheduledHealth.load(company.id)).filter((entry) => entry.dueAt <= Date.now());
+    expect(due.map((entry) => entry.id)).toEqual([failing.id]);
+    const next = await service.scheduledHealth.check(failing.id);
+    expect(next!.dueAt).toBeGreaterThan(Date.now());
+    expect(next!.dueAt).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
   it("enriches listConnections with lastUsedAt from the most recent tool-call event", async () => {
     const company = await createCompany(db);
     const service = createTestToolAccessService(db);

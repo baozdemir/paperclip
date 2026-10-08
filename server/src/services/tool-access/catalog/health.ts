@@ -16,6 +16,7 @@ import { and, asc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { chatEndpoints, connectionGrants, toolApplications, toolConnections, toolRuntimeSlots } from "@paperclipai/db";
 import type { ToolConnectionHealthCheckResult, ToolConnectionHealthStatus, ToolConnectionTransport } from "@paperclipai/shared";
+import { TOOL_CONNECTION_ATTENTION_HEALTH_STATUSES } from "@paperclipai/shared";
 import { HttpError, unprocessable } from "../../../errors.js";
 
 import type { ToolAccessAudit } from "../audit.js";
@@ -24,6 +25,9 @@ import type { ConnectionSetupPolicy } from "../connections/setup-policy.js";
 import { toConnection } from "../connections/projection.js";
 import { isAgentMailConnection, type ToolCatalogDiscovery } from "./discovery.js";
 import { healthFailureHttpStatus, isCallerAuthorizationFailure, sanitizeHttpFailure, unreachableServerRemediation, UNSUPPORTED_TOOL_CONNECTION_TRANSPORT_MESSAGE, unsupportedToolConnectionTransport } from "./failures.js";
+
+/** A shared connection that needs attention hides its tools, so it is rechecked sooner than a healthy one. */
+export const ATTENTION_HEALTH_FRESHNESS_MS = 60_000;
 
 export const HEALTH_SWEEP_TRANSPORTS: readonly ToolConnectionTransport[] = [
   "mcp_remote",
@@ -374,6 +378,7 @@ export function createConnectionHealth(db: Db, { now, audit, getConnectionRow, d
     const staleAfterMs = input.staleAfterMs ?? 15 * 60 * 1000;
     const limit = input.limit ?? 25;
     const cutoff = new Date(generatedAt.getTime() - staleAfterMs);
+    const attentionCutoff = new Date(generatedAt.getTime() - ATTENTION_HEALTH_FRESHNESS_MS);
     // Legacy plugin backfills use a remote transport as a placeholder, but
     // their tools run in the plugin worker and have no remote MCP endpoint.
     // Select only due IDs in SQL so each scheduler tick does not decode every
@@ -388,7 +393,15 @@ export function createConnectionHealth(db: Db, { now, audit, getConnectionRow, d
       .where(
         and(
           healthSweepConnectionWhere(),
-          or(isNull(toolConnections.healthCheckedAt), lte(toolConnections.healthCheckedAt, cutoff)),
+          or(
+            isNull(toolConnections.healthCheckedAt),
+            lte(toolConnections.healthCheckedAt, cutoff),
+            and(
+              inArray(toolConnections.healthStatus, [...TOOL_CONNECTION_ATTENTION_HEALTH_STATUSES]),
+              ne(toolConnections.credentialPolicy, "per_user"),
+              lte(toolConnections.healthCheckedAt, attentionCutoff),
+            ),
+          ),
         ),
       )
       .orderBy(

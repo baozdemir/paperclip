@@ -570,7 +570,8 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
   beforeAll(async () => {
     if (externalTestDatabase) { db = createDb(externalTestDatabase); return; }
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tool-gateway-");
-    db = createDb(tempDb.connectionString);
+    // The deadline cases advance virtual time by a minute: keep the idle connections open.
+    db = createDb(tempDb.connectionString, { idleTimeoutSeconds: 0, connectTimeoutSeconds: 0, maxLifetimeSeconds: 0 });
   }, 90_000);
 
   afterEach(async () => {
@@ -5527,17 +5528,17 @@ rl.on("line", (line) => {
       try {
         await reading.promise;
         if (scenario.includes("peer reset")) bodyController.error(scenario === "primitive peer reset" ? "peer reset" : failure);
-        else await vi.advanceTimersByTimeAsync(scenario === "slow success" ? 12_000 : scenario === "explicit deadline" ? 1500 : 30_000);
+        else await vi.advanceTimersByTimeAsync(scenario === "slow success" ? 45_000 : scenario === "explicit deadline" ? 1500 : 60_000);
         if (scenario === "slow success") {
           expect(signal.aborted).toBe(false);
-          bodyController.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ jsonrpc: "2.0", id: requestId, result: { content: [{ type: "text", text: "completed after twelve seconds" }] } })}\n\n`));
+          bodyController.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ jsonrpc: "2.0", id: requestId, result: { content: [{ type: "text", text: "completed after forty-five seconds" }] } })}\n\n`));
         }
         const result = await call;
         const [event] = await db.select().from(toolCallEvents).where(eq(toolCallEvents.eventType, scenario === "slow success" ? "call_completed" : "call_failed"));
         const [stored] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
         if (scenario === "slow success") {
           expect(result.error).toBeNull();
-          expect(JSON.stringify(result.value)).toContain("completed after twelve seconds");
+          expect(JSON.stringify(result.value)).toContain("completed after forty-five seconds");
           expect(stored.healthStatus).toBe("ok");
           expect(event.metadata).toMatchObject({ execution: { stream: { eventsReceived: 2, matchedResponse: true, ended: false } } });
         } else {
@@ -5546,7 +5547,7 @@ rl.on("line", (line) => {
           expect(stored.healthStatus).toBe("ok");
           expect(event.metadata).toMatchObject({ execution: {
             failureKind: timeout ? "invocation_timeout" : "transport_failure",
-            deadline: { timeoutMs: scenario === "explicit deadline" ? 1500 : 30_000, aborted: timeout },
+            deadline: { timeoutMs: scenario === "explicit deadline" ? 1500 : 60_000, aborted: timeout },
             error: scenario === "primitive peer reset"
               ? { name: null, message: "peer reset", code: null, cause: null }
               : { name: "Error", message: "aborted", code: "ECONNRESET", cause: { name: "Error", code: "ECONNRESET" } },
@@ -5945,6 +5946,136 @@ rl.on("line", (line) => {
       await fake.close();
     }
   });
+
+  const callScopedFailureCases = [
+    {
+      name: "timeout",
+      reasonCode: "tool_timeout",
+      status: 504,
+      timeoutMs: 10,
+      response: () => ({ delayMs: 75, body: { jsonrpc: "2.0", id: "slow", result: { content: [{ type: "text", text: "late" }] } } }),
+    },
+    {
+      name: "JSON-RPC error",
+      reasonCode: "remote_mcp_error",
+      status: 502,
+      timeoutMs: undefined,
+      response: () => ({ body: { jsonrpc: "2.0", id: "bad", error: { code: -32602, message: "invalid filter" } } }),
+    },
+  ];
+
+  for (const scenario of callScopedFailureCases) {
+    it(`keeps a remote MCP connection healthy and discoverable after a ${scenario.name}`, async () => {
+      const company = await createCompany(db);
+      const agent = await createAgent(db, company.id);
+      const { run } = await createIssueAndRun(db, company.id, agent.id);
+      const fake = await startFakeRemoteMcpServer(() => scenario.response());
+      try {
+        const { connection } = await createRemoteMcpTool(db, company.id, {
+          applicationKey: `call-scoped-${scenario.reasonCode}`,
+          toolName: "kv_set",
+          url: fake.url,
+        });
+        await allowAllToolsForAgent(db, company.id, agent.id);
+        const gateway = createTestToolGatewayService(db);
+        const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+        const connectedTool = (await gateway.listToolsForSession(session.token))
+          .find((tool) => tool.providerType === "mcp_remote_http");
+        expect(connectedTool).toBeTruthy();
+
+        await gateway.executeTool({
+          sessionToken: session.token,
+          tool: connectedTool!.name,
+          parameters: { key: "alpha", value: "one" },
+          timeoutMs: scenario.timeoutMs,
+        }).then(
+          () => {
+            throw new Error("Expected remote MCP call to fail");
+          },
+          (error) => expectGatewayError(error, scenario.status, scenario.reasonCode),
+        );
+
+        const [persisted] = await db
+          .select({ healthStatus: toolConnections.healthStatus })
+          .from(toolConnections)
+          .where(eq(toolConnections.id, connection.id));
+        expect(persisted.healthStatus).toBe("ok");
+        const nextSession = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+        expect((await gateway.listToolsForSession(nextSession.token)).map((tool) => tool.name))
+          .toContain(connectedTool!.name);
+      } finally {
+        await fake.close();
+      }
+    });
+  }
+
+  it("still marks a remote MCP connection unhealthy after an HTTP error", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const { run } = await createIssueAndRun(db, company.id, agent.id);
+    const fake = await startFakeRemoteMcpServer(() => ({ status: 503, body: { error: "unavailable" } }));
+    try {
+      const { connection } = await createRemoteMcpTool(db, company.id, {
+        applicationKey: "http-error-health",
+        toolName: "kv_set",
+        url: fake.url,
+      });
+      await allowAllToolsForAgent(db, company.id, agent.id);
+      const gateway = createTestToolGatewayService(db);
+      const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+      const connectedTool = (await gateway.listToolsForSession(session.token))
+        .find((tool) => tool.providerType === "mcp_remote_http");
+      await gateway.executeTool({
+        sessionToken: session.token,
+        tool: connectedTool!.name,
+        parameters: { key: "alpha", value: "one" },
+      }).then(
+        () => {
+          throw new Error("Expected remote MCP call to fail");
+        },
+        (error) => expectGatewayError(error, 502, "mcp_remote_status"),
+      );
+
+      const [persisted] = await db
+        .select({ healthStatus: toolConnections.healthStatus })
+        .from(toolConnections)
+        .where(eq(toolConnections.id, connection.id));
+      expect(persisted.healthStatus).toBe("error");
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("gives remote MCP tool calls without an explicit timeout more than ten seconds", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const { run } = await createIssueAndRun(db, company.id, agent.id);
+    const fake = await startFakeRemoteMcpServer((request) => ({
+      delayMs: 10_500,
+      body: { jsonrpc: "2.0", id: request.body?.id ?? "slow", result: { content: [{ type: "text", text: "slow but fine" }] } },
+    }));
+    try {
+      await createRemoteMcpTool(db, company.id, {
+        applicationKey: "slow-default-timeout",
+        toolName: "kv_set",
+        url: fake.url,
+      });
+      await allowAllToolsForAgent(db, company.id, agent.id);
+      const gateway = createTestToolGatewayService(db);
+      const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+      const connectedTool = (await gateway.listToolsForSession(session.token))
+        .find((tool) => tool.providerType === "mcp_remote_http");
+
+      const result = await gateway.executeTool({
+        sessionToken: session.token,
+        tool: connectedTool!.name,
+        parameters: { key: "alpha", value: "one" },
+      });
+      expect(JSON.stringify(result.result)).toContain("slow but fine");
+    } finally {
+      await fake.close();
+    }
+  }, 30_000);
 
   it("persists hashed sessions and accepts them across gateway service instances", async () => {
     const company = await createCompany(db);

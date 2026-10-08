@@ -1,10 +1,10 @@
 import { logger } from "../../../middleware/logger.js";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { toolApplications, toolConnections, type Db } from "@paperclipai/db";
-import { isConnectorFeatureEnabled } from "@paperclipai/shared";
+import { isConnectorFeatureEnabled, isToolConnectionAttentionHealth } from "@paperclipai/shared";
 import { instanceSettingsService } from "../../instance-settings.js";
 import { connectionSetupApp } from "../connections/setup-policy.js";
-import { healthSweepConnectionWhere, repairUnsupportedVoiceConnectionHealth, type ConnectionHealth } from "./health.js";
+import { ATTENTION_HEALTH_FRESHNESS_MS, healthSweepConnectionWhere, repairUnsupportedVoiceConnectionHealth, type ConnectionHealth } from "./health.js";
 
 export type ConnectionHealthDeadline = { id: string; companyId: string; applicationId: string; dueAt: number };
 const HEALTH_FRESHNESS_MS = 15 * 60_000;
@@ -26,6 +26,8 @@ export function connectionHealthSchedule(db: Db, checkHealth: ConnectionHealth["
         companyId: toolConnections.companyId,
         applicationId: toolConnections.applicationId,
         checkedAt: toolConnections.healthCheckedAt,
+        healthStatus: toolConnections.healthStatus,
+        credentialPolicy: toolConnections.credentialPolicy,
         applicationKey: toolApplications.applicationKey,
         sourceTemplateKey: sql<string | null>`coalesce(${toolConnections.config}->>'sourceTemplateKey', ${toolConnections.transportConfig}->>'sourceTemplateKey')`,
       }).from(toolConnections).innerJoin(toolApplications, and(
@@ -43,7 +45,9 @@ export function connectionHealthSchedule(db: Db, checkHealth: ConnectionHealth["
         ? await instanceSettingsService(db).getExperimental() : null;
       deadlines.push(...definitions.filter(({ app }) => !app || !settings || isConnectorFeatureEnabled(app, settings))
         .map(({ row }) => ({ id: row.id, companyId: row.companyId, applicationId: row.applicationId,
-          dueAt: row.checkedAt === null ? 0 : row.checkedAt.getTime() + HEALTH_FRESHNESS_MS })));
+          dueAt: row.checkedAt === null ? 0 : row.checkedAt.getTime()
+            + (isToolConnectionAttentionHealth(row.healthStatus) && row.credentialPolicy !== "per_user"
+              ? ATTENTION_HEALTH_FRESHNESS_MS : HEALTH_FRESHNESS_MS) })));
       if (rows.length < 100) return deadlines;
       cursor = rows[rows.length - 1].id;
     }
