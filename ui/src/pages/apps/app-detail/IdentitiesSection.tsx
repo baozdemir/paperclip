@@ -500,8 +500,7 @@ function MemberIdentitiesSection({
       <div className="px-4">
         <h2 className="text-sm text-muted-foreground">Whose account is used?</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Everyone connects their own {appName} account. Agents use the account of the person who asked, never anyone
-          else’s.
+          Everyone connects their own account. Agents use the account of the person who asked, never anyone else’s.
         </p>
       </div>
 
