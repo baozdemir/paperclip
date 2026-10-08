@@ -30,6 +30,10 @@ export function chatInteractionPresentation(interaction: IssueThreadInteraction,
     case "request_checkbox_confirmation":
     case "request_item_verdicts": {
       const { payload } = interaction;
+      // Tool approvals: the plain-language preview; detailsMarkdown (raw arguments) is board-only.
+      if (interaction.kind === "request_confirmation" && interaction.payload.toolAction?.previewMarkdown) {
+        return { title: payload.prompt, body: interaction.payload.toolAction.previewMarkdown };
+      }
       context.push(payload.prompt);
       if (payload.detailsMarkdown) context.push(payload.detailsMarkdown);
       if (interaction.kind === "request_checkbox_confirmation") {
