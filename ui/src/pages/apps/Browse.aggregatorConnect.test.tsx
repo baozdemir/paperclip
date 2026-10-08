@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_STORE_DEFINITIONS, appearanceForPalette, getConnectableAppDefinition, type ToolConnection } from "@paperclipai/shared";
 import type { ChatEndpoint } from "@/api/chatEndpoints";
 import { agentsApi } from "@/api/agents";
+import { toolsApi } from "@/api/tools";
 import { BreadcrumbProvider } from "@/context/BreadcrumbContext";
 import { ToastProvider } from "@/context/ToastContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -76,6 +77,7 @@ vi.mock("@/api/tools", () => ({
     })),
     listApplications: vi.fn(async () => ({ applications: [] })),
     listConnections: vi.fn(async () => ({ connections: fixtures.connections })),
+    listConnectionGrants: vi.fn(async () => ({ grants: [], currentUserId: "user-1", capabilities: {}, members: [] })),
     listAggregatorApps: vi.fn(async () => ({
       apps: [],
       discovery: { availability: "unavailable" },
@@ -506,4 +508,28 @@ describe("Browse aggregator connect dialog navigation", () => {
       "/PAP/apps/plugin/aggregator%3Asalesforce",
     );
   });
+});
+
+describe("a connection every member adds their identity to", () => {
+  it("tells the viewer whether their own account is connected", async () => {
+    fixtures.fullGallery = true;
+    vi.mocked(toolsApi.listApplications).mockResolvedValue({
+      applications: [{ id: "app-notion", companyId: "company-1", name: "Notion", type: "mcp_http", status: "active" }],
+    } as never);
+    fixtures.connections = [{
+      ...activeComposioConnection(),
+      id: "conn-notion",
+      applicationId: "app-notion",
+      name: "Team notes",
+      credentialPolicy: "per_user",
+      config: { sourceTemplateKey: "notion", memberPersonalIdentities: true },
+    } as ToolConnection];
+
+    await renderBrowseAt("/PAP/apps/plugin/gallery%3Anotion");
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      expect(host.textContent).toContain("Your account: connect my account");
+    }, { timeout: 10_000 });
+    expect(host.querySelector('a[href$="/apps/conn-notion/permissions"]')?.textContent).toBe("connect my account");
+  }, 15_000);
 });

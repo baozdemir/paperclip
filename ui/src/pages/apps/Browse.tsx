@@ -51,7 +51,7 @@ import {
   normalizeConnectionQuery,
   nativeConnectorYieldsToAggregators,
 } from "@paperclipai/shared";
-import { useLocation, useNavigate, useParams } from "@/lib/router";
+import { Link, useLocation, useNavigate, useParams } from "@/lib/router";
 import { PLUGIN_CATEGORIES, PLUGIN_CATEGORY_ORDER, PLUGIN_GRID, PluginCategories, PluginShelf, PluginTile, isPluginCategoryId, pluginCategoryId, pluginCategorySectionId, type PluginCategoryId, type PluginTileState } from "./PluginMarketplace";
 import { aggregatorPluginCategory, groupPluginsByCategory } from "./plugin-categories";
 import { PluginSkills } from "./PluginSkills";
@@ -134,6 +134,7 @@ import {
   connectionOwnerProfile,
   type ConnectionOwnerProfile,
 } from "./connection-owner";
+import { personalGrantFor } from "./connection-identity";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { cn } from "@/lib/utils";
 
@@ -455,7 +456,7 @@ function accountActionHref(
  * surface. Connected providers sort first and expand in place to show every
  * account; unconnected providers retain the same catalog setup flows.
  */
-export function Browse({ renderAccountDetails = (connection) => connection.connectionPurpose === "ai" && !aiConnectionRouterPluginKey(connection) ? <ManagedAiConnectionRow connection={connection} /> : null }: { renderAccountDetails?: (connection: ToolConnection) => ReactNode } = {}) {
+export function Browse({ renderAccountDetails = (connection) => connection.connectionPurpose === "ai" && !aiConnectionRouterPluginKey(connection) ? <ManagedAiConnectionRow connection={connection} /> : connection.config?.memberPersonalIdentities === true ? <YourAccountStatus connection={connection} /> : null }: { renderAccountDetails?: (connection: ToolConnection) => ReactNode } = {}) {
   const location = useLocation();
   const navigate = useNavigate();
   const { pluginKey, categoryId: categoryParam } = useParams<{ pluginKey?: string; categoryId?: string }>();
@@ -1782,6 +1783,28 @@ function ConnectionAccountRowLayout({ state, accountName, afterName, owner, sour
         </div>
         {children}
       </div>
+    </div>
+  );
+}
+
+/** A connection every member adds their own identity to: whether the viewer's own account is connected. */
+function YourAccountStatus({ connection }: { connection: ToolConnection }) {
+  const grantsQuery = useQuery({
+    queryKey: queryKeys.tools.connectionGrants(connection.id),
+    queryFn: () => toolsApi.listConnectionGrants(connection.id),
+  });
+  if (!grantsQuery.data) return null;
+  const mine = personalGrantFor(grantsQuery.data.grants, grantsQuery.data.currentUserId);
+  return (
+    <div className="truncate text-xs text-muted-foreground">
+      Your account:{" "}
+      {mine?.status === "active" ? (
+        mine.providerTenant?.name ?? "connected"
+      ) : (
+        <Link to={`/apps/${connection.id}/permissions`} className="text-foreground hover:underline">
+          connect my account
+        </Link>
+      )}
     </div>
   );
 }

@@ -768,4 +768,101 @@ describe("AppDetail custom MCP draft setup and error recovery", () => {
     );
     expect(managedSettingsReconnectButtons).toHaveLength(0);
   });
+
+  describe("a connection every member adds their identity to", () => {
+    function memberConnection() {
+      return makeCustomMcpConnection({
+        name: "Team mail",
+        status: "active",
+        enabled: true,
+        firstSignInPending: false,
+        healthStatus: "ok",
+        credentialPolicy: "per_user",
+        config: { url: "https://mail.example/mcp", memberPersonalIdentities: true },
+      });
+    }
+
+    function memberGrant(overrides: Partial<ConnectionGrantsResponse["grants"][number]>) {
+      return {
+        ...makeGrantsResponse().grants[0]!,
+        kind: "user" as const,
+        isDefault: false,
+        capabilities: { canRevoke: true, canEditAudience: false },
+        ...overrides,
+      };
+    }
+
+    const findButtons = (label: string) => Array.from(document.body.querySelectorAll("button"))
+      .filter((button) => button.textContent?.trim() === label);
+
+    it("shows a member only their own account", async () => {
+      const connection = memberConnection();
+      const grants = makeGrantsResponse({ grants: [], members: [] });
+      setupDefaultMocks(connection, {
+        grants: { ...grants, capabilities: { ...grants.capabilities, canViewOtherPersonalIdentities: false } },
+      });
+      const startPersonalSpy = vi.spyOn(toolsApi, "startPersonalAuthorization").mockResolvedValue({
+        url: "https://accounts.example.test/authorize",
+      } as never);
+
+      const el = await renderAppDetail(`/apps/${connection.id}/permissions`);
+
+      expect(el.textContent).toContain("Whose account is used?");
+      expect(el.textContent).toContain("Your account");
+      expect(el.textContent).not.toContain("Only you can use this connection");
+      expect(el.textContent).not.toContain("Connected people");
+
+      await act(async () => {
+        findButtons("Connect my account")[0]!.click();
+      });
+      await flush();
+
+      expect(startPersonalSpy).toHaveBeenCalledWith("company-1", connection.id, expect.objectContaining({
+        subjectUserId: "user-1",
+        returnTo: `/apps/${connection.id}/permissions`,
+      }));
+    });
+
+    it("lists everyone's account to a manager and lets them remove one", async () => {
+      const connection = memberConnection();
+      setupDefaultMocks(connection, {
+        grants: makeGrantsResponse({
+          grants: [
+            memberGrant({ id: "grant-me", subjectUserId: "user-1", providerTenant: { name: "me@example.com" } }),
+            memberGrant({ id: "grant-carol", subjectUserId: "user-2", providerTenant: { name: "carol@example.com" } }),
+          ],
+          members: [
+            { userId: "user-1", name: "Me", email: "me@example.com" },
+            { userId: "user-2", name: "Carol", email: "carol@example.com" },
+            { userId: "user-3", name: "Dan", email: "dan@example.com" },
+          ],
+        }),
+      });
+      const revokeSpy = vi.spyOn(toolsApi, "revokeConnectionGrant").mockResolvedValue(
+        memberGrant({ id: "grant-carol", status: "revoked" }) as never,
+      );
+
+      const el = await renderAppDetail(`/apps/${connection.id}/permissions`);
+
+      expect(el.textContent).toContain("Connected people (2)");
+      expect(el.textContent).toContain("Carol");
+      expect(el.textContent).toContain("carol@example.com");
+      expect(el.textContent).toContain("Not connected yet: 1 member");
+      expect(findButtons("Connect my account")).toHaveLength(0);
+
+      const people = Array.from(el.querySelectorAll("h3")).find((heading) => heading.textContent === "Connected people (2)")!.parentElement!;
+      const removeButtons = Array.from(people.querySelectorAll("button")).filter((button) => button.textContent?.trim() === "Remove");
+      expect(removeButtons).toHaveLength(2);
+      await act(async () => {
+        removeButtons[1]!.click();
+      });
+      await flush();
+      await act(async () => {
+        findButtons("Revoke identity")[0]!.click();
+      });
+      await flush();
+
+      expect(revokeSpy).toHaveBeenCalledWith(connection.id, "grant-carol");
+    });
+  });
 });
