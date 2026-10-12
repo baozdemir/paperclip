@@ -47,6 +47,9 @@ export async function hasChatRunOwnedProviderInteraction(
         eq(issueThreadInteractions.companyId, input.companyId),
         eq(issueThreadInteractions.issueId, input.issueId),
         eq(issueThreadInteractions.sourceRunId, input.runId),
+        // A connection authorization is written straight to the thread and stays in Paperclip (its sign-in needs the
+        // browser), so it never reaches the provider and must not take the run's response slot.
+        sql`coalesce(${issueThreadInteractions.idempotencyKey}, '') not like 'connection-authorization:%'`,
         or(
           and(
             inArray(issueThreadInteractions.kind, ["ask_user_questions", "request_confirmation"]),
