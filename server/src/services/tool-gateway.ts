@@ -39,7 +39,7 @@ import {
 import { currentConnectionToolDefinition } from "./connectors/paperclip-defined-tools.js";
 import { composeConnectionInstructions } from "./connection-instructions.js";
 import { googleWorkspaceToolTarget, googleWorkspaceGrantedScopes, isGoogleWorkspaceToolGranted, isGoogleWorkspaceUnifiedSlug } from "@paperclipai/shared";
-import { executionReviewPreview } from "./execution-review.js";
+import { executionReviewPreview, requiresIndividualExecutionReview } from "./execution-review.js";
 import { assertExecutionReviewer, connectionExecutionReview, executionReview, executionReceipt } from "./execution-review.js";
 import { isInsufficientConnectionScope, INSUFFICIENT_CONNECTION_SCOPE_MESSAGE } from "./connection-permission-errors.js";
 import {
@@ -3195,7 +3195,7 @@ export function createToolGatewayService(
     }
     const actionRequest = input.actionRequest;
     const mandatoryReview = await connectionExecutionReview(db, input.session.companyId, input.tool.connectionId ?? null);
-    const individualReview = mandatoryReview?.tools.includes(input.tool.upstreamToolName ?? input.tool.name) === true;
+    const individualReview = requiresIndividualExecutionReview(mandatoryReview, input.tool.upstreamToolName ?? input.tool.name, input.parameters);
     // Human review has no implicit token/session deadline. Explicit action
     // deadlines, task closure and current authorization still gate execution.
     // A production action under execution review keeps its one-hour deadline: the reviewed state goes stale.
@@ -3265,7 +3265,7 @@ export function createToolGatewayService(
     // Prosumer-facing card preview (M5/M7/M9). Respect an already-set custom preview
     // (e.g. OpenClaw-supplied), otherwise emit plain language with no technical vocab.
     const executionArgs = individualReview ? asRecord(input.parameters) : null;
-    const exactPreview = executionArgs ? executionReviewPreview(executionArgs) : null;
+    const exactPreview = executionArgs ? executionReviewPreview(executionArgs, mandatoryReview?.previewMode) : null;
     const previewMarkdown = exactPreview ?? (actionRequest.previewMarkdown?.trim() ||
       buildHumanizedActionPreview({ tool: input.tool, argumentsSummary: input.argumentsSummary }));
 

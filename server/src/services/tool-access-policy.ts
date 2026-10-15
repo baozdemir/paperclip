@@ -1,5 +1,5 @@
 import type { ConnectionManagementContext } from "./connection-management.js";
-import { connectionExecutionReview } from "./execution-review.js";
+import { connectionExecutionReview, requiresIndividualExecutionReview } from "./execution-review.js";
 import { createHash } from "node:crypto";
 import { boundRunIssueIdSql } from "./run-task-binding.js";
 import type { ToolApprovalClaim } from "./tool-approval-execution.js";
@@ -1757,7 +1757,7 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
     const explicitBlock = matchingPolicies.find(({ policy }) => policy.policyType === "block");
     const mandatoryReview = await cachedRead(cache, `execution-review:${ctx.companyId}:${ctx.connectionId}`,
       () => connectionExecutionReview(db, ctx.companyId, ctx.connectionId));
-    if (mandatoryReview?.tools.includes(ctx.upstreamToolName ?? ctx.toolName)) {
+    if (requiresIndividualExecutionReview(mandatoryReview, ctx.upstreamToolName ?? ctx.toolName, ctx.arguments)) {
       if (explicitBlock) return decision("deny", "deny_policy_block", explicitBlock.policy.description ?? "Tool access is blocked by policy.", effectiveProfileIds, [explicitBlock.policy.id]);
       if (!permittedByProfile) return decision("deny", "deny_default", "No effective profile permits this governed action.", effectiveProfileIds, []);
       return decision("require_approval", "requires_approval_policy", "This production action requires a new individual human review.", effectiveProfileIds, []);
