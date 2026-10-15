@@ -6,6 +6,7 @@ import { aiConnectionRouterService } from "../services/ai-connection-router.js";
 import { loadPluginAppCatalog } from "../services/plugin-app-catalog.js";
 import { composioAppSetupSchema, composioAppsRefreshSchema, composioAppsSyncSchema, composioAppAccountSchema } from "@paperclipai/shared";
 import { aggregatorAppsSyncSchema, aggregatorAppsRefreshSchema, arcadeDiscoverySetupSchema } from "@paperclipai/shared/aggregator-apps";
+import { canManageExecutionReview, connectionExecutionReview } from "../services/execution-review.js";
 import { Router, type Request, type Response } from "express";
 import type { Db } from "@paperclipai/db";
 import { agents, companies, connectionGrants, issues, issueThreadInteractions, toolConnectionInstalls, toolMcpAppViews } from "@paperclipai/db";
@@ -707,9 +708,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   async function assertToolConnectionConfigureAccess(
     req: Request,
-    connection: { companyId: string; createdByUserId?: string | null },
+    connection: { id?: string; companyId: string; createdByUserId?: string | null },
   ) {
     activeToolMembership(req, connection.companyId);
+    if (connection.id && await connectionExecutionReview(db, connection.companyId, connection.id) &&
+      !(await canManageExecutionReview(db, connection.companyId, req.actor.userId))) {
+      throw forbidden("Only active company owners and administrators can configure production execution review");
+    }
     if (await isToolConnectionManager(req, connection.companyId)) return;
     if (connectionRequestUserId(req) && connection.createdByUserId === connectionRequestUserId(req)) return;
     throw forbidden(
@@ -827,7 +832,8 @@ function connectorEnrollmentPrincipal(req: Request): string {
       reason: !use.allowed ? use.reason : toolAccess.allowedCount > 0 ? "Configured actions are allowed; each call reauthorizes."
         : toolAccess.askFirstCount > 0 ? "Configured actions require approval." : "No configured actions are available.",
       requiresApproval: toolAccess.askFirstCount > 0, allowedCount: toolAccess.allowedCount, askFirstCount: toolAccess.askFirstCount } : use;
-    const canConfigure = manage.allowed;
+    const governed = await connectionExecutionReview(db, connection.companyId, connection.id);
+    const canConfigure = manage.allowed && (!governed || await canManageExecutionReview(db, connection.companyId, req.actor.userId));
     const editableAgentIds: string[] = [];
     if (mutationCapable) {
       const companyAgents = await db.select({ id: agents.id }).from(agents).where(eq(agents.companyId, connection.companyId));
@@ -2772,6 +2778,10 @@ function connectorEnrollmentPrincipal(req: Request): string {
     if (!existing) return;
     await assertToolConnectionConfigureAccess(req, existing);
     if (aiConnectionRouterPluginKey(existing)) throw badRequest("Update this connection pool through its pool settings.");
+    if (req.body.config?.executionReview !== undefined &&
+      !(await canManageExecutionReview(db, existing.companyId, req.actor.userId))) {
+      throw forbidden("Only active company owners and administrators can configure production execution review");
+    }
     const connection = await svc.updateConnection(existing.id, req.body, connectionRequestContext(req));
     const lifecycleChanges = classifyConnectionUpdate(
       { enabled: existing.enabled, config: existing.config },

@@ -1,4 +1,5 @@
 import type { ConnectionManagementContext } from "./connection-management.js";
+import { connectionExecutionReview } from "./execution-review.js";
 import { createHash } from "node:crypto";
 import { boundRunIssueIdSql } from "./run-task-binding.js";
 import type { ToolApprovalClaim } from "./tool-approval-execution.js";
@@ -1754,6 +1755,13 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
     }
     const matchingPolicies = policyMatch.matching;
     const explicitBlock = matchingPolicies.find(({ policy }) => policy.policyType === "block");
+    const mandatoryReview = await cachedRead(cache, `execution-review:${ctx.companyId}:${ctx.connectionId}`,
+      () => connectionExecutionReview(db, ctx.companyId, ctx.connectionId));
+    if (mandatoryReview?.tools.includes(ctx.upstreamToolName ?? ctx.toolName)) {
+      if (explicitBlock) return decision("deny", "deny_policy_block", explicitBlock.policy.description ?? "Tool access is blocked by policy.", effectiveProfileIds, [explicitBlock.policy.id]);
+      if (!permittedByProfile) return decision("deny", "deny_default", "No effective profile permits this governed action.", effectiveProfileIds, []);
+      return decision("require_approval", "requires_approval_policy", "This production action requires a new individual human review.", effectiveProfileIds, []);
+    }
     for (const { policy, conditionEvaluation } of matchingPolicies) {
       const policyExplanation = {
         policyId: policy.id,
@@ -2323,6 +2331,8 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
       .where(and(eq(toolInvocations.id, actionRequest.invocationId), eq(toolInvocations.companyId, input.companyId)))
       .limit(1);
     if (!invocation) throw notFound("Tool invocation not found");
+    const mandatoryReview = await connectionExecutionReview(db, input.companyId, invocation.connectionId);
+    if (mandatoryReview?.tools.includes(invocation.upstreamToolName ?? invocation.toolName)) throw unprocessable("This action always requires individual review; trust rules are disabled");
     if (invocation.policyDecision !== "require_approval") {
       throw unprocessable("Trust rules must be promoted from approval-required tool actions");
     }

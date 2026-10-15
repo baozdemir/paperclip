@@ -14,6 +14,7 @@ export {
 };
 import { answeredChatQuestionBody, chatInteractionPresentation } from "./chat-interaction-presentation.js";
 import { notifyChatPublicationWork } from "./chat-work-notifications.js";
+import { executionReviewSections } from "./execution-review.js";
 import { nativePhotonInteraction } from "./photon/interactions.js";
 import { randomBytes } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -232,6 +233,12 @@ export function nativeChatConfirmation(
   return interaction;
 }
 
+/** A tool approval under execution review whose exact call fits on the card: decided with Slack buttons. */
+export function nativeSlackToolConfirmation(interaction: IssueThreadInteraction): RequestConfirmationInteraction | null {
+  return interaction.kind === "request_confirmation" && interaction.payload.toolAction?.nativeSlackApproval === true
+    ? interaction : null;
+}
+
 /**
  * Enqueues one immutable outbox item per live external task binding. A lone
  * closed single-select question receives compact executable buttons. Slack and
@@ -364,9 +371,11 @@ export async function enqueueIssueInteractionChatPublications(
           option,
         }))
       : [];
+    const slackToolConfirmation = endpoint.provider === "slack" && endpoint.capabilities.actions === true
+      ? nativeSlackToolConfirmation(interaction) : null;
     const confirmation =
       !requiresBoard && (endpoint.provider === "telegram" || endpoint.provider === "slack") && endpoint.capabilities.actions === true
-        ? nativeChatConfirmation(interaction) ?? checklist
+        ? nativeChatConfirmation(interaction) ?? checklist ?? slackToolConfirmation
         : null;
     const confirmationActionTokens = confirmation || suggestions || connectionDecline
       ? (connectionDecline ? ["reject"] as const : ["accept", "reject"] as const).map((decision) => ({
@@ -463,7 +472,9 @@ export async function enqueueIssueInteractionChatPublications(
                 ? "confirmation"
                 : "status",
           title: interaction.kind === "ask_user_questions" && (question ?? telegramPlan?.textQuestion) ? (question ?? telegramPlan?.textQuestion)!.prompt : presentation.title,
-          body: presentationBody,
+          ...(slackToolConfirmation
+            ? { bodySections: executionReviewSections(slackToolConfirmation.payload.toolAction!.previewMarkdown) }
+            : { body: presentationBody }),
           actions,
           ...(suggestions && suggestedOptions.length > 1 ? { selection: {
             actionId: confirmationActionTokens.find(item => item.decision === "accept")!.actionId,

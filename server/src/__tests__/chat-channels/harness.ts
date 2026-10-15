@@ -358,6 +358,7 @@ export function createChatChannelHarness() {
         | "reactionReplayEndpointLockBarrier"
         | "receiptReactionTransportBarrier"
         | "resolveNativeQuestion"
+        | "resolveToolAction"
         | "renewCredentialMutationLease"
         | "renewConversationDeliveryLease"
         | "renewDiscordGatewayLease"
@@ -631,6 +632,7 @@ export function createChatChannelHarness() {
     overrides: { allowUnlinkedPeople?: boolean; linkedBoardUser?: boolean; requireAtMention?: boolean } & Partial<
       Pick<
         ChatChannelServiceOptions,
+        | "confirmationResolutionPersistBarrier"
         | "credentialMutationLeaseRenewalIntervalMs"
         | "conversationLeaseRenewalIntervalMs"
         | "deferWebhookProcessing"
@@ -643,6 +645,7 @@ export function createChatChannelHarness() {
         | "receiptReactionTransportBarrier"
         | "reachAuthorizationBarrier"
         | "resolveNativeQuestion"
+        | "resolveToolAction"
         | "renewCredentialMutationLease"
         | "renewConversationDeliveryLease"
         | "scheduleDeferredWork"

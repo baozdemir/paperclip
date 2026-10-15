@@ -53,7 +53,14 @@ import { issueThreadInteractionService } from "../../issue-thread-interactions.j
 
 import type { EndpointRecord, EndpointRow } from "../runtime-types.js";
 import type { ActionEvent } from "chat";
-import { nativeChatConfirmation, nativeChatCheckbox, nativeChatSuggestions, publicChatInteractionTaskUrl } from "../../chat-interaction-publications.js";
+import { nativeChatConfirmation, nativeChatCheckbox, nativeChatSuggestions, nativeSlackToolConfirmation, publicChatInteractionTaskUrl } from "../../chat-interaction-publications.js";
+import { HttpError } from "../../../errors.js";
+/** Resolves a native Slack tool approval through the tool gateway (execution review). */
+export type ResolveToolAction = (input: {
+  companyId: string; issueId: string; interactionId: string; actionRequestId: string;
+  decision: "approved" | "rejected"; actor: { userId: string };
+  beforeResolveInTransaction: (tx: Db) => Promise<void>;
+}) => Promise<unknown>;
 type ChatConfirmationInput = {
   record: EndpointRecord;
   event: ChatSdkCallbackEvent<ActionEvent>;
@@ -73,15 +80,17 @@ type ChatConfirmationOptions = {
   processPendingPublications: () => Promise<unknown>;
   sendTelegramCallbackAlert?: (endpoint: EndpointRow, event: ChatSdkCallbackEvent<ActionEvent>, text: string) => Promise<void>;
   confirmationResolutionPersistBarrier?: () => Promise<void>;
+  resolveToolAction?: ResolveToolAction;
 };
 export function createChatConfirmationActions(db: Db, options: ChatConfirmationOptions) {
   const { requireCurrentExternalActionAuthorization, isExternalActionAuthorizationChange, scheduleMessageProcessing, processPendingPublications } = options;
   async function handleChatConfirmation(input: ChatConfirmationInput) {
     const { record, event, runtimeContext, conversation, principal, issued, interaction, deny, safelyKnown } = input;
 
+    const slackToolConfirmation = event.provider === "slack" ? nativeSlackToolConfirmation(interaction) : null;
     if (
       (event.provider !== "telegram" && event.provider !== "slack") ||
-      !(nativeChatConfirmation(interaction) || (event.provider === "slack" || event.provider === "telegram") && (nativeChatCheckbox(interaction) || nativeChatSuggestions(interaction) || interaction.kind === "connection_intent"))
+      !(nativeChatConfirmation(interaction) || slackToolConfirmation || (event.provider === "slack" || event.provider === "telegram") && (nativeChatCheckbox(interaction) || nativeChatSuggestions(interaction) || interaction.kind === "connection_intent"))
     ) {
       return deny(safelyKnown);
     }
@@ -235,7 +244,25 @@ export function createChatConfirmationActions(db: Db, options: ChatConfirmationO
           };
     let createdIssues: Array<{ id: string; assigneeAgentId: string | null; status: string }> = [];
     try {
-      if (decision === "accept") {
+      if (slackToolConfirmation) {
+        if (!options.resolveToolAction) return deny(safelyKnown);
+        await options.resolveToolAction({ companyId: issue.companyId, issueId: issue.id, interactionId: interaction.id,
+          actionRequestId: slackToolConfirmation.payload.toolAction!.actionRequestId,
+          decision: decision === "accept" ? "approved" : "rejected", actor: { userId: principal.userId! },
+          beforeResolveInTransaction: (tx) => requireCurrentExternalActionAuthorization(tx as unknown as DbTransaction, {
+            conversationId: conversation.id, endpointId: record.endpoint.id, expectedUserId: principal.userId!,
+            principalId: principal.principal.id, runtimeContext }),
+        });
+        const resolved = (await issueThreadInteractionService(db).listForIssue(issue.id)).find(row => row.id === interaction.id);
+        if (!resolved || !["accepted", "rejected"].includes(resolved.status)) return deny(safelyKnown);
+        await db.transaction(async (tx) => {
+          await notifyChatConfirmationWork(tx, { companyId: action.companyId, issueId: conversation.issueId });
+          await tx.update(chatActions).set({ principalId: principal.principal.id, status: "processing",
+            payload: { ...tokenPayload, messageId: event.event.messageId, actionId: event.event.actionId, value: null },
+            result: { code: "confirmation_resolution_committed_by_provider", interactionId: resolved.id, interactionStatus: resolved.status },
+            updatedAt: new Date() }).where(and(eq(chatActions.id, action.id), eq(chatActions.status, "issued")));
+        });
+      } else if (decision === "accept") {
         const accepted = await issueThreadInteractionService(db).acceptInteraction(
           issue,
           interaction.id,
@@ -253,7 +280,7 @@ export function createChatConfirmationActions(db: Db, options: ChatConfirmationO
         }
       }
     } catch (error) {
-      if (isExternalActionAuthorizationChange(error)) {
+      if (isExternalActionAuthorizationChange(error) || (error instanceof HttpError && error.status === 403)) {
         return deny(safelyKnown);
       }
       const currentStatus = await db
@@ -402,7 +429,7 @@ export function createChatConfirmationActions(db: Db, options: ChatConfirmationO
     if (
       !interaction ||
       (interaction.kind !== "request_confirmation" && interaction.kind !== "request_checkbox_confirmation" && interaction.kind !== "suggest_tasks" && interaction.kind !== "connection_intent") ||
-      !(nativeChatConfirmation(interaction) || (endpoint.provider === "slack" || endpoint.provider === "telegram") && (nativeChatCheckbox(interaction) || nativeChatSuggestions(interaction) || interaction.kind === "connection_intent"))
+      !(nativeChatConfirmation(interaction) || (endpoint.provider === "slack" && nativeSlackToolConfirmation(interaction)) || (endpoint.provider === "slack" || endpoint.provider === "telegram") && (nativeChatCheckbox(interaction) || nativeChatSuggestions(interaction) || interaction.kind === "connection_intent"))
     ) {
       await db
         .update(chatActions)
@@ -502,7 +529,8 @@ export function createChatConfirmationActions(db: Db, options: ChatConfirmationO
     }
     const resolvedByUserId = interaction.resolvedByUserId;
     const shouldWake =
-      interaction.kind !== "connection_intent" && Boolean(issue.assigneeAgentId) &&
+      interaction.kind !== "connection_intent" && !(interaction.kind === "request_confirmation" && interaction.payload.toolAction) &&
+      Boolean(issue.assigneeAgentId) &&
       issue.status !== "done" &&
       issue.status !== "cancelled" &&
       (interaction.continuationPolicy === "wake_assignee" ||

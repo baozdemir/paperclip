@@ -121,7 +121,7 @@ import type {
 } from "chat";
 
 import type { EndpointRecord } from "../runtime-types.js";
-import { createChatConfirmationActions } from "./confirmation-actions.js";
+import { createChatConfirmationActions, type ResolveToolAction } from "./confirmation-actions.js";
 type ResourceRow = typeof chatEndpointResources.$inferSelect;
 type PrincipalResolution = { principal: typeof chatExternalPrincipals.$inferSelect; userId: string | null; linkedDenied: boolean };
 type InteractionCallbacksOptions = {
@@ -150,6 +150,7 @@ type InteractionCallbacksOptions = {
   processPendingPublications: () => Promise<unknown>;
   telegramInteractions?: ReturnType<typeof createTelegramInteractions>;
   confirmationResolutionPersistBarrier?: () => Promise<void>;
+  resolveToolAction?: ResolveToolAction;
   questionFormOpenAuthorizationBarrier?: () => Promise<void>;
   questionResolutionPersistBarrier?: () => Promise<void>;
 };
@@ -161,6 +162,7 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
     heartbeat: options.heartbeat, requireCurrentExternalActionAuthorization, isExternalActionAuthorizationChange, scheduleMessageProcessing, processPendingPublications,
     sendTelegramCallbackAlert: options.telegramInteractions?.sendTelegramCallbackAlert,
     get confirmationResolutionPersistBarrier() { return options.confirmationResolutionPersistBarrier; },
+    get resolveToolAction() { return options.resolveToolAction; },
   });
 
 
