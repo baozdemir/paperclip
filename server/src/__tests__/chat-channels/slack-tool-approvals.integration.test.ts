@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { beforeAll, expect, it } from "vitest";
-import { chatActions, chatPublications, companyMemberships, heartbeatRuns, toolActionRequests } from "@paperclipai/db";
+import { chatActions, chatPublications, companyMemberships, heartbeatRuns, toolActionRequests, toolConnections } from "@paperclipai/db";
 import { initializeRunIdentity } from "../../services/run-identity.js";
 import { issueThreadInteractionService } from "../../services/issue-thread-interactions.js";
 import { executionReviewFixture } from "../helpers/execution-review-fixture.js";
