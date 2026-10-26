@@ -917,6 +917,23 @@ export function createChatPublicationWorker(db: Db, options: PublicationWorkerOp
                     "Chat publication ownership changed before commit",
                   );
                 }
+                // Lock the endpoint before a foreign key (the progress completion,
+                // a form action or the message link) locks the conversation:
+                // inbound wakeup authorization takes them in that order, and
+                // the opposite order deadlocked.
+                await tx
+                  .update(chatEndpoints)
+                  .set({
+                    lastPublicationAt: committedAt,
+                    updatedAt: committedAt,
+                  })
+                  .where(
+                    and(
+                      eq(chatEndpoints.id, authorizationClaim.endpoint.id),
+                      inArray(chatEndpoints.status, ["verifying", "active"]),
+                      sql`coalesce((${chatEndpoints.setup}->>'runtimeGeneration')::integer, 0) = ${currentPublicationRuntimeContext.generation}`,
+                    ),
+                  );
                 if (freshSlackAnswer) await enqueueSlackProgressCompletion(tx, publication);
                 await stageSlackForm?.(tx);
                 if (telegramDraft) {
@@ -1014,19 +1031,6 @@ export function createChatPublicationWorker(db: Db, options: PublicationWorkerOp
                   } else {
                     await messageLinkInsert.onConflictDoNothing();
                   }
-                  await tx
-                    .update(chatEndpoints)
-                    .set({
-                      lastPublicationAt: committedAt,
-                      updatedAt: committedAt,
-                    })
-                    .where(
-                      and(
-                        eq(chatEndpoints.id, authorizationClaim.endpoint.id),
-                        inArray(chatEndpoints.status, ["verifying", "active"]),
-                        sql`coalesce((${chatEndpoints.setup}->>'runtimeGeneration')::integer, 0) = ${currentPublicationRuntimeContext.generation}`,
-                      ),
-                    );
                 }
                 const isControlPublication =
                   publication.idempotencyKey.startsWith("control:");
