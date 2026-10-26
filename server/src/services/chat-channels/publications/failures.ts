@@ -43,6 +43,28 @@ import { classifyChatPublicationError } from "../../chat-publication-errors.js";
 
 import { ATTACHMENT_FAILURE_NOTICE_PREFIX, definiteAttachmentProviderRejection, attachmentFailureKind } from "./policy.js";
 import { abortTelegramPublicationDraftAttempt } from "../telegram/publication-drafts.js";
+// A delivery disposition ("could not confirm") does not say why it failed.
+// A failed query reports its driver error (e.g. 40P01) and SQL text, never its
+// parameters: those can carry message content.
+export function redactedErrorCause(error: unknown, redactError: (error: unknown) => string) {
+  const rawQuery =
+    error instanceof Error ? (error as { query?: unknown }).query : undefined;
+  const query =
+    typeof rawQuery === "string" ? rawQuery.slice(0, 500) : undefined;
+  const root =
+    query === undefined ? error : (error as Error).cause ?? "Failed query";
+  const code =
+    root && typeof root === "object"
+      ? (root as { code?: unknown }).code
+      : undefined;
+  return {
+    name: root instanceof Error ? root.name : typeof root,
+    ...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+    message: redactError(root),
+    ...(query === undefined ? {} : { query }),
+  };
+}
+
 type PublicationFailuresOptions = {
   FailedChatRetryPublicationReadError: ReturnType<typeof createChatFailedRunRetry>["FailedChatRetryPublicationReadError"];
   MAX_ERROR_TEXT: number;
@@ -381,13 +403,8 @@ export function createChatPublicationFailures(db: Db, options: PublicationFailur
             publicationId: publication.id,
             error: failure,
             disposition: disposition.kind,
-            ...(providerAccepted
-              ? {
-                  cause: redactSensitiveText(
-                    error instanceof Error ? error.message : String(error),
-                  ).slice(0, MAX_ERROR_TEXT),
-                }
-              : {}),
+            cause: redactedErrorCause(error, (cause) =>
+              redactSensitiveText(cause instanceof Error ? cause.message : String(cause)).slice(0, MAX_ERROR_TEXT)),
           },
           "chat publication failed",
         );
