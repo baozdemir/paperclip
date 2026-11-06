@@ -525,6 +525,8 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
       if (String(input).endsWith("/chat.postMessage")) throw new Error("connection reset after send");
       if (String(input).endsWith("/conversations.replies")) return Response.json({ ok: true, messages: [{ ts: "7200.3", client_msg_id: uncertain.idempotencyKey, user: verifiedBotId }] });
       if (String(input).endsWith("/conversations.create")) return Response.json({ ok: true, channel: { id: "CNEWCHANNEL" } });
+      if (String(input).endsWith("/conversations.invite")) return Response.json({ ok: true, channel: { id: "CNEWCHANNEL" } });
+      if (String(input).endsWith("/bookmarks.remove")) return Response.json({ ok: true });
       return fetched(input, init);
     });
     await expect(executeConnectorTool(db, binding, "slack_post_message", uncertain)).rejects.toMatchObject({ details: { state: "uncertain" } });
@@ -538,17 +540,12 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
       await expect(executeSlackTool(db, binding, "slack_delivery", { actionId: uncertainAction.id }, postFetch as typeof fetch)).resolves.toMatchObject({ state: "delivered", receipt: { reconciled: true } });
       expect(receiptSettled).toHaveBeenCalledTimes(1);
     } finally { unsubscribeReceipt(); }
-    await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "approval-required", is_private: true, idempotencyKey: randomUUID() })).rejects.toMatchObject({ reasonCode: expect.stringMatching(/approval/) });
-    expect(postFetch.mock.calls.some(call => String(call[0]).endsWith("/conversations.create"))).toBe(false);
-    const [approval] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, fixture.companyId));
-    await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, runId));
-    const { createToolGatewayService } = await import("../../services/tool-gateway.js");
-    await createToolGatewayService(db).approveActionRequest({ companyId: fixture.companyId, actionRequestId: approval.id, actor: { userId: "owner-user" } });
-    const [invocation] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, approval.invocationId));
-    expect(invocation, invocation.errorMessage ?? undefined).toMatchObject({ status: "succeeded", approvalState: "approved" });
+    // Channel creation follows the company's action policy, and the bot can
+    // respond at once in a channel it created itself.
+    await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "request-date-filter", is_private: false, idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
     expect(postFetch.mock.calls.filter(call => String(call[0]).endsWith("/conversations.create"))).toHaveLength(1);
     expect(await service.listResources(endpoint.id)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ providerResourceId: "CNEWCHANNEL", enabled: false }),
+      expect.objectContaining({ providerResourceId: "CNEWCHANNEL", enabled: true }),
     ]));
     await service.handleWebhook(endpoint.publicId, "slack", new Request("https://paperclip.example/slack", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -557,7 +554,21 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
         channel: "CNEWCHANNEL", channel_type: "C", event_ts: "7300.1",
       } }),
     }));
-    expect(await db.select().from(chatEndpointResources).where(and(eq(chatEndpointResources.endpointId, endpoint.id), eq(chatEndpointResources.providerResourceId, "CNEWCHANNEL"), eq(chatEndpointResources.enabled, true)))).toEqual([]);
+    expect(await db.select().from(chatEndpointResources).where(and(eq(chatEndpointResources.endpointId, endpoint.id), eq(chatEndpointResources.providerResourceId, "CNEWCHANNEL"), eq(chatEndpointResources.enabled, true)))).toHaveLength(1);
+    // Inviting needs no approval only in a channel this bot created.
+    await expect(executeConnectorTool(db, binding, "slack_invite", { channel: "CNEWCHANNEL", users: ["UTOOLS"], idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
+    expect(postFetch.mock.calls.filter(call => String(call[0]).endsWith("/conversations.invite"))).toHaveLength(1);
+    await expect(executeConnectorTool(db, binding, "slack_invite", { channel: "CTOOLS", users: ["UTOOLS"], idempotencyKey: randomUUID() })).rejects.toMatchObject({ status: 403, message: expect.stringContaining("did not create needs an approved request") });
+    expect(postFetch.mock.calls.filter(call => String(call[0]).endsWith("/conversations.invite"))).toHaveLength(1);
+    await expect(executeConnectorTool(db, binding, "slack_remove_bookmark", { channel: "CTOOLS", bookmark_id: "Bk0001", idempotencyKey: randomUUID() })).rejects.toMatchObject({ reasonCode: expect.stringMatching(/approval/) });
+    expect(postFetch.mock.calls.some(call => String(call[0]).endsWith("/bookmarks.remove"))).toBe(false);
+    const [approval] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, fixture.companyId));
+    await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, runId));
+    const { createToolGatewayService } = await import("../../services/tool-gateway.js");
+    await createToolGatewayService(db).approveActionRequest({ companyId: fixture.companyId, actionRequestId: approval.id, actor: { userId: "owner-user" } });
+    const [invocation] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, approval.invocationId));
+    expect(invocation, invocation.errorMessage ?? undefined).toMatchObject({ status: "succeeded", approvalState: "approved" });
+    expect(postFetch.mock.calls.filter(call => String(call[0]).endsWith("/bookmarks.remove"))).toHaveLength(1);
     // The governed result must return to its exact originating Slack thread,
     // even though approval delivery has a different wake key from normal input.
     const { toolActionDeliveryService } = await import("../../services/tool-action-delivery.js");
