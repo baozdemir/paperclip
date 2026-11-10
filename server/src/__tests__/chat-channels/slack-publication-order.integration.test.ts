@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { chatConversations, chatPublications, heartbeatRuns } from "@paperclipai/db";
+import { chatConversations, chatPublications, heartbeatRuns, issueComments } from "@paperclipai/db";
 import { logger as chatAttachmentLogger } from "../../middleware/logger.js";
+import { inboundWakePublicationKey } from "../../services/chat-inbound-wakeup-publications.js";
 import { type TestDb, describeEmbeddedPostgres, makeThread, makeMessage } from "./providers.js";
 import { createChatChannelHarness } from "./harness.js";
 
@@ -105,6 +106,53 @@ describeEmbeddedPostgres("chat channels: slack publication order", () => {
       ]);
       // The indicator itself stays unconfirmed and is never replayed implicitly.
       expect(await unknown()).toMatchObject({ state: "delivery_unknown" });
+    });
+
+    it("does not hold the final reply behind an unconfirmed queued notice", async () => {
+      const f = await unconfirmedWorkingFixture();
+      // An inbound "queued" notice carries the follow-up's comment and a wake key.
+      const [followUp] = await db
+        .select()
+        .from(issueComments)
+        .where(eq(issueComments.issueId, f.conversation.issueId));
+      const [queued] = await db
+        .insert(chatPublications)
+        .values({
+          companyId: f.fixture.companyId,
+          endpointId: f.conversation.endpointId,
+          conversationId: f.conversation.id,
+          issueId: f.conversation.issueId,
+          commentId: followUp.id,
+          idempotencyKey: inboundWakePublicationKey(
+            randomUUID(),
+            "queued",
+            f.conversation.endpointId,
+            f.conversation.id,
+          ),
+          payload: { text: "Your follow-up is queued.", progressState: "queued" },
+          state: "delivery_unknown",
+        })
+        .returning();
+
+      const comment = await addSelectedChatFinal({
+        agentId: f.fixture.assignedAgentId,
+        body: "Opened the Jira task.",
+        companyId: f.fixture.companyId,
+        issueId: f.conversation.issueId,
+        runId: f.runId,
+      });
+      await f.service.processPendingPublications();
+
+      const [reply] = await db
+        .select()
+        .from(chatPublications)
+        .where(eq(chatPublications.commentId, comment.id));
+      expect(reply).toMatchObject({ state: "published" });
+      const [notice] = await db
+        .select()
+        .from(chatPublications)
+        .where(eq(chatPublications.id, queued.id));
+      expect(notice).toMatchObject({ state: "delivery_unknown" });
     });
 
     it("logs the provider error behind an unconfirmed publication", async () => {
