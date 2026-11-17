@@ -3840,7 +3840,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
     scheduleMessageProcessing,
     processPendingPublications,
   });
-  const { handleAction, handleModalSubmit, reconcileTerminalConfirmationActions, registerTerminalConfirmationWork } = createChatInteractionCallbacks(db, {
+  const { handleAction, handleModalSubmit, reconcileTerminalConfirmationActions, registerTerminalConfirmationWork, publishToolActionOutcome } = createChatInteractionCallbacks(db, {
     withCredentialMutationLease,
     heartbeat: options.heartbeat,
     telegramInteractions,
@@ -3929,6 +3929,7 @@ return {
     publishBoardMessage,
     reconcileProviderRuntimes,
     processPendingPublications,
+    publishToolActionOutcome,
     enqueueInboundWakeupPublications,
     loadInboundWakeNoticeScopes,
     reconcileInboundWakeNotices,
