@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cardToBlockKit } from "@chat-adapter/slack";
 import { projectSafeChatPublication } from "../../chat-publication-projection.js";
+import { executionReviewSections } from "../../execution-review.js";
 import { isPassiveSlackAction, normalizeSlackSelectionAction, slackPublicationCard, slackSelectionMessage, slackSelectionValues } from "./cards.js";
 
 describe("Slack interaction card wire payloads", () => {
@@ -27,6 +28,51 @@ describe("Slack interaction card wire payloads", () => {
     if (length > 32000) expect(wire).toContain("too long for Slack");
     else expect(blocks.filter(block => block.type === "section").map(block => block.text!.text).join("")).toBe("Q".repeat(length));
     expect(wire).toContain("https://paperclip.example/issues/task-1");
+  });
+});
+
+
+describe("Slack card limits", () => {
+  type CardInput = NonNullable<NonNullable<Parameters<typeof projectSafeChatPublication>[0]["interaction"]>["card"]>;
+  const blocksOf = (card: CardInput) =>
+    cardToBlockKit(slackPublicationCard(projectSafeChatPublication({
+      classification: "external", source: "issue_interaction", text: "Approval needed", interaction: { id: "interaction-1", card },
+    }))!) as Array<{ type: string; text?: { text: string }; elements?: Array<{ text: { text: string } }> }>;
+
+  it("shows a long confirmation body in full, in sections Slack accepts", () => {
+    const row = "| TC-A1 | step | expected result |\n";
+    const body = ["Risk: `write`", "", "```json", row.repeat(400), "```"].join("\n");
+    const sections = blocksOf({ kind: "confirmation", title: "Approve Create Issue?", body }).filter(block => block.type === "section");
+    expect(sections.length).toBeGreaterThan(1);
+    for (const section of sections) expect(Array.from(section.text!.text).length).toBeLessThanOrEqual(3000);
+    expect(sections.map(section => section.text!.text).join("").split("TC-A1")).toHaveLength(401);
+  });
+
+  it("keeps a short body as it is and cuts the title at Slack's 150-character header", () => {
+    const [header, section] = blocksOf({ kind: "confirmation", title: "Ç".repeat(200), body: "Risk: `write`" });
+    expect(section.text!.text).toBe("Risk: `write`");
+    expect(Array.from(header.text!.text).length).toBe(150);
+  });
+
+  it("shows every section of a reviewed call after the card's body, unchanged", () => {
+    const command = "printf '<ok>' && " + "reviewed-command ".repeat(400);
+    const bodySections = executionReviewSections(JSON.stringify({ command }));
+    expect(bodySections.length).toBeGreaterThan(1);
+    const texts = blocksOf({ kind: "confirmation", title: "Approve Run?", body: "Risk: `destructive`", bodySections })
+      .filter(block => block.type === "section").map(section => section.text!.text);
+    expect(texts).toEqual(["Risk: `destructive`", ...bodySections]);
+    for (const text of texts) expect(Array.from(text).length).toBeLessThanOrEqual(3000);
+  });
+
+  it("cuts an action label at Slack's 75-character button text", () => {
+    // Slack refuses the whole message (invalid_blocks) for a longer button text: the question would never reach the person.
+    const label = "Update ABC-123: add the support label, set (S1) Critical, assign the owner, list the risks";
+    expect(Array.from(label).length).toBe(90);
+    const actions = blocksOf({ kind: "question", title: "The existing ABC-123 or a new task?", actions: [
+      { type: "callback", actionId: "pcq:long", label },
+      { type: "callback", actionId: "pcq:short", label: "Open a new task" },
+    ] }).find(block => block.type === "actions")!;
+    expect(actions.elements!.map(element => element.text.text)).toEqual([Array.from(label).slice(0, 75).join(""), "Open a new task"]);
   });
 });
 
