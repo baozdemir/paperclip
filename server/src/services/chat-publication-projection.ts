@@ -14,7 +14,8 @@ const MAX_ATTACHMENTS = 20;
 const MAX_CARD_ACTIONS = 12;
 // Slack renders the card title as a header block (150 characters).
 const MAX_TITLE_LENGTH = 150;
-const MAX_ACTION_LABEL_LENGTH = 80;
+// Slack renders each action as a button (75 characters of text) and refuses the whole message beyond that.
+const MAX_ACTION_LABEL_LENGTH = 75;
 // Slack renders the card body as one section block (3,000 characters); markup conversion can lengthen it.
 const MAX_CARD_BODY_LENGTH = 2_500;
 

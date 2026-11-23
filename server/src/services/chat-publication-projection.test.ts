@@ -125,6 +125,31 @@ describe("chat publication projection", () => {
     expect(Array.from(card.title).length).toBe(150);
   });
 
+  it("caps a card action label at Slack's 75-character button text", () => {
+    // Slack refuses the whole message (invalid_blocks) for a longer button text, and the Slack
+    // adapter's card path does not truncate it: the question never reaches the person.
+    const label = "Update ABC-123: add the support label, set (S1) Critical, assign the owner, list the risks";
+    expect(Array.from(label).length).toBe(90);
+    const card = projectSafeChatPublication({
+      classification: "external",
+      source: "issue_interaction",
+      text: "Question",
+      interaction: {
+        id: "interaction:long-option",
+        card: {
+          kind: "question",
+          title: "The existing ABC-123 or a new task?",
+          actions: [
+            { type: "callback", actionId: "pcq:long", label },
+            { type: "callback", actionId: "pcq:short", label: "Yeni task aç" },
+          ],
+        },
+      },
+    }).card!;
+    expect(card.actions.map((action) => Array.from(action.label).length)).toEqual([75, 12]);
+    expect(card.actions[0].label).toBe(Array.from(label).slice(0, 75).join(""));
+  });
+
   it("projects a classified payload with deduplicated attachments and a closed card schema", () => {
     const attachmentId = "11111111-1111-4111-8111-111111111111";
     const payload = projectSafeChatPublication({
