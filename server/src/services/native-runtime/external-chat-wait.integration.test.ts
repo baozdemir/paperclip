@@ -45,6 +45,7 @@ import type {
 } from "../../vendor/paperclip-runner/index.js";
 
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
+import { createPostgresWakeQueueAdapter } from "../../modules/wake-queue/adapters/postgres.js";
 import { finalizeNativeRun } from "./native-run-finalizer.js";
 import { PaperclipControlPlanePort } from "./paperclip-control-plane-port.js";
 import {
@@ -2578,6 +2579,73 @@ describe("native external-chat response wait", () => {
         resultJson,
       }),
     ).toBe(true);
+  });
+
+  // Seen live: the answer arrived while its issue was busy, so the
+  // answer's continuation wake was deferred and its receipt recorded with no
+  // run. The run created when the issue was released then failed this setup
+  // attestation (reviewed_chat_execution_binding_not_authorized) and the
+  // person's thread read "stopped before completing this turn".
+  it("attests an answer whose continuation waited for a busy issue and was promoted later", async () => {
+    const fixture = await seedAnsweredChatTurn("slack");
+    // What the answer's delivery records while the issue is busy.
+    await db
+      .update(issueQuestionResponseDeliveries)
+      .set({ targetRunId: null })
+      .where(eq(issueQuestionResponseDeliveries.id, fixture.responseDeliveryId));
+    await db
+      .update(agentWakeupRequests)
+      .set({ status: "deferred_issue_execution", runId: null })
+      .where(eq(agentWakeupRequests.id, fixture.wakeId));
+    // The busy run finishes and releases the issue; the release promotes the deferred wake.
+    await db
+      .update(heartbeatRuns)
+      .set({ wakeupRequestId: null, status: "succeeded", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.id, fixture.runId));
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, fixture.wakeId));
+    let promotedRunId = "";
+    await createPostgresWakeQueueAdapter(db, {
+      resolveResponsibleUserId: async () => fixture.userId,
+      getRoutineEnv: async () => ({ routineId: null, env: null, responsibleUserId: null }),
+      resolveSessionBeforeForWakeup: async () => null,
+    }).withIssueExecutionLock(
+      { companyId: fixture.companyId, runId: fixture.runId, now: new Date() },
+      async (locked, ports) => {
+        expect(
+          await ports.transaction.claimDeferredWakeForPromotion({
+            companyId: fixture.companyId,
+            wakeId: fixture.wakeId,
+            now: new Date(),
+          }),
+        ).toBe(true);
+        const run = await ports.transaction.finalizePromotedWake({
+          companyId: fixture.companyId,
+          wakeId: fixture.wakeId,
+          deferredAgent: { id: fixture.agentId, companyId: fixture.companyId, name: "Waiting chat agent", invokable: true },
+          issue: locked.primaryIssue,
+          finishingRun: locked.run,
+          contextSnapshot: { ...fixture.context },
+          reason: "issue_commented",
+          source: "automation",
+          triggerDetail: "system",
+          payload: { ...(wake!.payload as Record<string, unknown>) },
+          responsibleUserId: fixture.userId,
+          sessionBefore: null,
+          now: new Date(),
+        });
+        promotedRunId = run.id;
+        return { outcome: { kind: "released" as const }, postCommitEffects: [] };
+      },
+    );
+    const [receipt] = await db
+      .select()
+      .from(issueQuestionResponseDeliveries)
+      .where(eq(issueQuestionResponseDeliveries.id, fixture.responseDeliveryId));
+    expect(receipt?.targetRunId).toBe(promotedRunId);
+    // The heartbeat takes the issue for the promoted run and starts it before the setup attestation.
+    await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, promotedRunId));
+    await db.update(issues).set({ executionRunId: promotedRunId }).where(eq(issues.id, fixture.issueId));
+    await attestAnswer({ ...fixture, runId: promotedRunId });
   });
 
   it("takes the answered-chat identity advisory before identity rows during concurrent revocation", async () => {

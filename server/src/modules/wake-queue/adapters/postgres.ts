@@ -15,8 +15,10 @@ import {
   chatActions,
   heartbeatRuns,
   issueComments,
+  issueQuestionResponseDeliveries,
   issueRecoveryActions,
   issueRelations,
+  issueThreadInteractions,
   issues,
   nativeRunFinalizations,
 } from "@paperclipai/db";
@@ -505,6 +507,76 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
             isNull(agentWakeupRequests.runId),
           ),
         );
+
+      // An answer's continuation wake that waited for a busy issue had no run
+      // when its delivery receipt was recorded (fallback_queued, wake_fallback,
+      // no target). The reviewed external-chat attestation requires the receipt
+      // to name the run that carries the answer, so bind it to this run: only
+      // while the receipt names no run, and only for the answer's own wake. The
+      // wakeup route lets a caller choose any idempotency key and payload, so the
+      // reserved key alone proves nothing: the wake must also be the answering
+      // person's request for that answer's continuation, as the attestation checks.
+      const [promotedWake] = await tx
+        .select({
+          idempotencyKey: agentWakeupRequests.idempotencyKey,
+          agentId: agentWakeupRequests.agentId,
+          requestedByActorType: agentWakeupRequests.requestedByActorType,
+          requestedByActorId: agentWakeupRequests.requestedByActorId,
+          payload: agentWakeupRequests.payload,
+        })
+        .from(agentWakeupRequests)
+        .where(and(eq(agentWakeupRequests.id, input.wakeId), eq(agentWakeupRequests.companyId, input.companyId)));
+      // Exactly the key question-response delivery writes (a lowercase id, nothing
+      // trimmed): a key the uuid column cannot read would fail this transaction
+      // and with it every later release of the issue.
+      const answeredInteractionId =
+        /^question-response:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(
+          promotedWake?.idempotencyKey ?? "",
+        )?.[1] ?? null;
+      const answerWakePayload = (promotedWake?.payload ?? {}) as Record<string, unknown>;
+      if (
+        answeredInteractionId &&
+        promotedWake?.requestedByActorType === "user" &&
+        answerWakePayload.interactionId === answeredInteractionId &&
+        answerWakePayload.externalChatContinuation === true &&
+        typeof answerWakePayload.sourceRunId === "string"
+      ) {
+        const [answered] = await tx
+          .select({
+            createdByAgentId: issueThreadInteractions.createdByAgentId,
+            resolvedByUserId: issueThreadInteractions.resolvedByUserId,
+            sourceRunId: issueThreadInteractions.sourceRunId,
+          })
+          .from(issueThreadInteractions)
+          .where(
+            and(
+              eq(issueThreadInteractions.id, answeredInteractionId),
+              eq(issueThreadInteractions.companyId, input.companyId),
+              eq(issueThreadInteractions.issueId, input.issue.id),
+            ),
+          );
+        if (
+          answered?.resolvedByUserId &&
+          answered.resolvedByUserId === promotedWake.requestedByActorId &&
+          answered.createdByAgentId === promotedWake.agentId &&
+          answered.sourceRunId === answerWakePayload.sourceRunId
+        ) {
+          await tx
+            .update(issueQuestionResponseDeliveries)
+            .set({ targetRunId: newRun.id, updatedAt: input.now })
+            .where(
+              and(
+                eq(issueQuestionResponseDeliveries.companyId, input.companyId),
+                eq(issueQuestionResponseDeliveries.issueId, input.issue.id),
+                eq(issueQuestionResponseDeliveries.interactionId, answeredInteractionId),
+                eq(issueQuestionResponseDeliveries.sourceRunId, answered.sourceRunId),
+                eq(issueQuestionResponseDeliveries.status, "fallback_queued"),
+                eq(issueQuestionResponseDeliveries.deliveryMode, "wake_fallback"),
+                isNull(issueQuestionResponseDeliveries.targetRunId),
+              ),
+            );
+        }
+      }
 
       // Promoted mention wakes are issue-scoped, not issue ownership
       // transfers. The lock-clearing step earlier in this transaction

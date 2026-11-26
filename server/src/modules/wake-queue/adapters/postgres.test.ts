@@ -13,7 +13,9 @@ import {
   heartbeatRunEvents,
   heartbeatRuns,
   issueComments,
+  issueQuestionResponseDeliveries,
   issueRecoveryActions,
+  issueThreadInteractions,
   issues,
   nativeRunFinalizations,
 } from "@paperclipai/db";
@@ -60,6 +62,8 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
   }, 20_000);
 
   afterEach(async () => {
+    await db.delete(issueQuestionResponseDeliveries);
+    await db.delete(issueThreadInteractions);
     await db.delete(activityLog);
     await db.delete(issueComments);
     await db.delete(heartbeatRunEvents);
@@ -161,6 +165,7 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     requestedByActorType?: string;
     requestedByActorId?: string | null;
     payload?: Record<string, unknown>;
+    idempotencyKey?: string | null;
   }): Promise<string> {
     const id = randomUUID();
     await db.insert(agentWakeupRequests).values({
@@ -172,6 +177,7 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
       status: "deferred_issue_execution",
       requestedByActorType: input.requestedByActorType ?? "user",
       requestedByActorId: input.requestedByActorId ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
       payload: { issueId: input.issueId, ...(input.payload ?? {}) },
     });
     return id;
@@ -997,6 +1003,141 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
     // All three finalize calls each still insert their own run row.
     expect(runs.map((run) => run.id).sort()).toEqual([runId, runA, runB, runC].sort());
+  });
+
+  // An answer that arrives while its issue is busy becomes a deferred
+  // continuation wake, and its delivery receipt is recorded fallback_queued
+  // with no target run because the run does not exist yet. The reviewed
+  // external-chat attestation requires the receipt to name the run carrying the
+  // answer, so the promotion binds the receipt to the run it creates, in the
+  // same transaction. Seen live: the continuation failed its setup and the
+  // person's thread showed "stopped before completing this turn".
+  it("binds a deferred answer's delivery receipt to the run its promotion creates, and nothing else", async () => {
+    const companyId = await seedCompany();
+    const foreignCompanyId = await seedCompany();
+    const agentId = await seedAgent({ companyId });
+    const foreignAgentId = await seedAgent({ companyId: foreignCompanyId });
+    const issueId = await seedIssue({ companyId, assigneeAgentId: agentId });
+    const foreignIssueId = await seedIssue({ companyId: foreignCompanyId, assigneeAgentId: foreignAgentId });
+    const sourceRunId = await seedRun({ companyId, agentId, contextSnapshot: { issueId }, status: "cancelled" });
+    const boundRunId = await seedRun({ companyId, agentId, contextSnapshot: { issueId }, status: "succeeded" });
+    const foreignSourceRunId = await seedRun({
+      companyId: foreignCompanyId, agentId: foreignAgentId, contextSnapshot: { issueId: foreignIssueId }, status: "cancelled",
+    });
+    const seedAnswer = async (input: { companyId: string; issueId: string; sourceRunId: string; targetRunId?: string }) => {
+      const [interaction] = await db.insert(issueThreadInteractions).values({
+        companyId: input.companyId,
+        issueId: input.issueId,
+        kind: "ask_user_questions",
+        status: "answered",
+        sourceRunId: input.sourceRunId,
+        createdByAgentId: input.companyId === companyId ? agentId : foreignAgentId,
+        resolvedByUserId: "answering-user",
+        resolvedAt: new Date(),
+        payload: { version: 1, questions: [] } as never,
+      }).returning();
+      await db.insert(issueQuestionResponseDeliveries).values({
+        companyId: input.companyId,
+        issueId: input.issueId,
+        interactionId: interaction!.id,
+        sourceRunId: input.sourceRunId,
+        targetRunId: input.targetRunId ?? null,
+        correlationId: randomUUID(),
+        payloadSha256: "0".repeat(64),
+        status: "fallback_queued",
+        deliveryMode: "wake_fallback",
+      });
+      return interaction!.id;
+    };
+    const answerId = await seedAnswer({ companyId, issueId, sourceRunId });
+    // The same issue's other answers: one already bound, one whose wake is not the answer's own.
+    const boundAnswerId = await seedAnswer({ companyId, issueId, sourceRunId, targetRunId: boundRunId });
+    const strayAnswerId = await seedAnswer({ companyId, issueId, sourceRunId });
+    // The same interaction id cannot belong to another company; a foreign receipt stays untouched.
+    const foreignAnswerId = await seedAnswer({ companyId: foreignCompanyId, issueId: foreignIssueId, sourceRunId: foreignSourceRunId });
+    // The answer's own continuation wake, as question-response delivery requests it.
+    const answerWake = (interactionId: string, overrides: Record<string, unknown> = {}) => ({
+      companyId, agentId, issueId, requestedByActorType: "user", requestedByActorId: "answering-user",
+      payload: { interactionId, sourceRunId, externalChatContinuation: true },
+      idempotencyKey: `question-response:${interactionId}`, ...overrides,
+    });
+    const answerWakeId = await seedDeferredWake(answerWake(answerId));
+    const boundWakeId = await seedDeferredWake(answerWake(boundAnswerId));
+    const commentWakeId = await seedDeferredWake({ companyId, agentId, issueId, payload: { interactionId: strayAnswerId } });
+    const foreignKeyWakeId = await seedDeferredWake(answerWake(foreignAnswerId));
+    // The wakeup route lets a caller choose any idempotency key and payload: a wake that only borrows the
+    // reserved prefix (another requester, an agent, another payload) must not bind the answer's receipt.
+    const forgedAnswerIds = await Promise.all([1, 2, 3, 4, 5, 6].map(() => seedAnswer({ companyId, issueId, sourceRunId })));
+    // A key the uuid column cannot read (" <id>") must not throw: the promotion would roll back and every later
+    // release of the issue would fail the same way.
+    const padded = ` ${forgedAnswerIds[4]}`;
+    const upper = forgedAnswerIds[5]!.toUpperCase();
+    const otherAgentId = await seedAgent({ companyId, name: "OtherAgent" });
+    const otherIssueId = await seedIssue({ companyId, assigneeAgentId: agentId });
+    const otherIssueAnswerId = await seedAnswer({ companyId, issueId: otherIssueId, sourceRunId });
+    const forgedWakeIds = await Promise.all([
+      seedDeferredWake(answerWake(forgedAnswerIds[0]!, { requestedByActorId: "another-user" })),
+      seedDeferredWake(answerWake(forgedAnswerIds[1]!, { requestedByActorType: "agent", requestedByActorId: agentId })),
+      seedDeferredWake(answerWake(forgedAnswerIds[2]!, { payload: { interactionId: forgedAnswerIds[2], sourceRunId } })),
+      seedDeferredWake(answerWake(forgedAnswerIds[3]!, {
+        payload: { interactionId: forgedAnswerIds[3], sourceRunId: boundRunId, externalChatContinuation: true },
+      })),
+      seedDeferredWake(answerWake(forgedAnswerIds[4]!, {
+        idempotencyKey: `question-response:${padded}`,
+        payload: { interactionId: padded, sourceRunId, externalChatContinuation: true },
+      })),
+      seedDeferredWake(answerWake(forgedAnswerIds[5]!, {
+        idempotencyKey: `question-response:${upper}`,
+        payload: { interactionId: upper, sourceRunId, externalChatContinuation: true },
+      })),
+    ]);
+    // Not the interaction's agent, and an answer on another issue of the same company.
+    const otherAgentAnswerId = await seedAnswer({ companyId, issueId, sourceRunId });
+    const otherAgentWakeId = await seedDeferredWake({ ...answerWake(otherAgentAnswerId), agentId: otherAgentId });
+    const otherIssueWakeId = await seedDeferredWake(answerWake(otherIssueAnswerId));
+    const finishingRunId = await seedRun({ companyId, agentId, contextSnapshot: { issueId }, status: "succeeded" });
+    const deferredAgent = { id: agentId, companyId, name: "CodexCoder", invokable: true };
+
+    const promoted = new Map<string, string>();
+    const adapter = createPostgresWakeQueueAdapter(db, stubDeps);
+    await adapter.withIssueExecutionLock({ companyId, runId: finishingRunId, now: new Date() }, async (locked, ports) => {
+      for (const [wakeId, interactionId] of [
+        [answerWakeId, answerId], [boundWakeId, boundAnswerId], [commentWakeId, strayAnswerId], [foreignKeyWakeId, foreignAnswerId],
+        ...forgedWakeIds.map((id, index) => [id, forgedAnswerIds[index]!] as const),
+        [otherAgentWakeId, otherAgentAnswerId], [otherIssueWakeId, otherIssueAnswerId],
+      ] as const) {
+        const run = await ports.transaction.finalizePromotedWake({
+          companyId,
+          wakeId,
+          deferredAgent,
+          issue: locked.primaryIssue,
+          finishingRun: locked.run,
+          contextSnapshot: { issueId, interactionId, source: "issue.interaction.respond", wakeReason: "issue_commented" },
+          reason: "issue_commented",
+          source: "automation",
+          triggerDetail: "system",
+          payload: { issueId, interactionId },
+          responsibleUserId: "responsible-user",
+          sessionBefore: null,
+          now: new Date(),
+        });
+        promoted.set(wakeId, run.id);
+      }
+      return { outcome: { kind: "released" as const }, postCommitEffects: [] };
+    });
+
+    const receipts = new Map(
+      (await db.select().from(issueQuestionResponseDeliveries)).map((row) => [row.interactionId, row]),
+    );
+    expect(receipts.get(answerId)?.targetRunId).toBe(promoted.get(answerWakeId));
+    expect(receipts.get(answerId)?.status).toBe("fallback_queued");
+    expect(receipts.get(answerId)?.deliveryMode).toBe("wake_fallback");
+    expect(receipts.get(boundAnswerId)?.targetRunId).toBe(boundRunId);
+    expect(receipts.get(strayAnswerId)?.targetRunId).toBeNull();
+    expect(receipts.get(foreignAnswerId)?.targetRunId).toBeNull();
+    for (const forgedAnswerId of forgedAnswerIds) expect(receipts.get(forgedAnswerId)?.targetRunId).toBeNull();
+    expect(receipts.get(otherIssueAnswerId)?.targetRunId).toBeNull();
+    expect(receipts.get(otherAgentAnswerId)?.targetRunId).toBeNull();
   });
 
   it("locks the context issue and every sibling issue in id order, and two concurrent releases do not deadlock", async () => {
