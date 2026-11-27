@@ -36,6 +36,7 @@ import { hasChatRunOwnedProviderInteraction } from "./chat-interaction-arbitrati
 import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON } from "./heartbeat-run-summary.js";
 import { resolveChatOriginPublicationBindings } from "./issues.js";
 import { boundRunIssueIdSql } from "./run-task-binding.js";
+import { chatRunMilestoneSource } from "./chat-run-milestone-candidates.js";
 import { authorizeNativeChatReviewPresentation } from "./native-runtime/native-chat-review-presentation.js";
 import {
   SAFE_NATIVE_CHAT_PROGRESS_EVENT_TYPES,
@@ -802,7 +803,7 @@ export async function enqueueChatRunMilestones(
         conversationId: chatConversations.id,
         agentName: agents.name,
       })
-      .from(heartbeatRuns)
+      .from(chatRunMilestoneSource(since))
       .innerJoin(
         chatConversations,
         and(
@@ -869,15 +870,15 @@ export async function enqueueChatRunMilestones(
           // Heartbeat marks a run succeeded before the presentation resolver
           // finishes. Waiting for its durable decision prevents a generic
           // completion from racing an explicitly authored final comment.
-          sql`(
+          sql`case when ${chatPublications.id} is null then (
             ${heartbeatRuns.status} <> 'succeeded'
             or ${heartbeatRuns.resultJson} -> 'presentationDecision' is not null
-          )`,
-          sql`(${heartbeatRuns.status} <> 'succeeded' or coalesce(
+          ) else false end`,
+          sql`case when ${chatPublications.id} is null then (${heartbeatRuns.status} <> 'succeeded' or coalesce(
             ${heartbeatRuns.resultJson}->'nativeResult'->>'reportedWorkDisposition',
             ${heartbeatRuns.resultJson}->'acceptedResult'->>'reportedWorkDisposition',
             ${heartbeatRuns.resultJson}->'semanticResult'->'result'->>'reportedWorkDisposition', ''
-          ) <> 'yielded')`,
+          ) <> 'yielded') else false end`,
           // A successful or interrupted run's selected final remains its
           // authoritative response. Filter it before LIMIT so a page of settled
           // runs cannot starve later milestones.
