@@ -120,6 +120,11 @@ describe("Slack access and publication boundaries", () => {
       }),
     ).rejects.toThrow("in a DM");
   });
+  it("admits a public channel the task created itself, and no other new destination", async () => {
+    const source = { payload: { channelId: "G2", requesterId: "U1", allowedDmChannel: null } };
+    expect(await slackPublicationAllowed(fakeDb([{ ...source, createdByTask: true }]), "company", "endpoint", "task", "CNEW", null)).toBe(true);
+    expect(await slackPublicationAllowed(fakeDb([{ ...source, createdByTask: false }]), "company", "endpoint", "task", "CNEW", null)).toBe(false);
+  });
   it("private-source restrictions cover automatic messages and uploads alike", async () => {
     const db = fakeDb([
       {

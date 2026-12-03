@@ -84,8 +84,11 @@ export async function executeSlackWrite(
     );
   const api = slackClient(authority.botToken, fetchImpl);
   await recordSlackOriginBoundary(db, authority, api);
+  // A new public channel is a deliberate destination of this task: once created,
+  // its publication boundary admits that channel (slackPublicationAllowed).
   if (
     name === "slack_create_channel" &&
+    args.is_private === true &&
     !(await slackPublicationAllowed(
       db,
       binding.companyId,

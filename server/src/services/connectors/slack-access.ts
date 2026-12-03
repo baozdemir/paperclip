@@ -197,7 +197,22 @@ export async function slackPublicationAllowed(
 ) {
   channelId = channelId.replace(/^slack:/, "");
   const sources = await db
-    .select({ payload: chatActions.payload })
+    .select({
+      payload: chatActions.payload,
+      // A public channel this task created itself is its own deliberate
+      // destination; the creation receipt proves it (as for free invitations).
+      createdByTask: sql<boolean>`exists (
+        select 1 from chat_actions created
+        where created.company_id = ${companyId}
+          and created.endpoint_id = ${endpointId}
+          and created.kind = 'slack_tool_write'
+          and created.status = 'processed'
+          and created.payload->>'name' = 'slack_create_channel'
+          and created.payload->'binding'->>'issueId' = ${issueId}
+          and coalesce(created.payload->'args'->>'is_private', 'false') <> 'true'
+          and created.result->>'channel' = ${channelId}
+      )`,
+    })
     .from(chatActions)
     .where(
       and(
@@ -208,7 +223,8 @@ export async function slackPublicationAllowed(
       ),
     );
   return sources.every(
-    ({ payload }) =>
+    ({ payload, createdByTask }) =>
+      createdByTask === true ||
       payload.channelId === channelId ||
       payload.allowedDmChannel === channelId ||
       (directRecipient !== null && directRecipient === payload.requesterId),
