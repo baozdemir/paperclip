@@ -120,10 +120,17 @@ describe("Slack access and publication boundaries", () => {
       }),
     ).rejects.toThrow("in a DM");
   });
-  it("admits a public channel the task created itself, and no other new destination", async () => {
-    const source = { payload: { channelId: "G2", requesterId: "U1", allowedDmChannel: null } };
-    expect(await slackPublicationAllowed(fakeDb([{ ...source, createdByTask: true }]), "company", "endpoint", "task", "CNEW", null)).toBe(true);
-    expect(await slackPublicationAllowed(fakeDb([{ ...source, createdByTask: false }]), "company", "endpoint", "task", "CNEW", null)).toBe(false);
+  it("admits a public channel the task created itself only for its channel origin", async () => {
+    const origin = { payload: { channelId: "G2", requesterId: "U1", allowedDmChannel: null }, conversationId: "conversation" };
+    const allowed = (row: object, createdChannelAllowed = true) =>
+      slackPublicationAllowed(fakeDb([row]), "company", "endpoint", "task", "CNEW", null, createdChannelAllowed);
+    expect(await allowed({ ...origin, createdByTask: true })).toBe(true);
+    expect(await allowed({ ...origin, createdByTask: false })).toBe(false);
+    // The live channel is not a plain workspace channel (private, DM or shared outside the workspace).
+    expect(await allowed({ ...origin, createdByTask: true }, false)).toBe(false);
+    // Research of a conversation-less task, or of a task that started in a DM, keeps the strict boundary.
+    expect(await allowed({ ...origin, conversationId: null, createdByTask: true })).toBe(false);
+    expect(await allowed({ ...origin, payload: { ...origin.payload, allowedDmChannel: "D1" }, createdByTask: true })).toBe(false);
   });
   it("private-source restrictions cover automatic messages and uploads alike", async () => {
     const db = fakeDb([

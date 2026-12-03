@@ -137,6 +137,13 @@ export async function authorizeSlackWrite(
       authority.issueId,
       channelId,
       channel.is_im === true ? authority.slackUserId : null,
+      // A channel the task created is a destination only while it is a plain
+      // workspace channel: not private, not a DM, not shared outside the workspace.
+      channel.is_private !== true &&
+        channel.is_im !== true &&
+        channel.is_mpim !== true &&
+        channel.is_ext_shared !== true &&
+        channel.is_pending_ext_shared !== true,
     ))
   )
     throw forbidden(
@@ -194,11 +201,13 @@ export async function slackPublicationAllowed(
   issueId: string,
   channelId: string,
   directRecipient: string | null,
+  createdChannelAllowed = false,
 ) {
   channelId = channelId.replace(/^slack:/, "");
   const sources = await db
     .select({
       payload: chatActions.payload,
+      conversationId: chatActions.conversationId,
       // A public channel this task created itself is its own deliberate
       // destination; the creation receipt proves it (as for free invitations).
       createdByTask: sql<boolean>`exists (
@@ -223,8 +232,14 @@ export async function slackPublicationAllowed(
       ),
     );
   return sources.every(
-    ({ payload, createdByTask }) =>
-      createdByTask === true ||
+    ({ payload, conversationId, createdByTask }) =>
+      // Only the task's own channel origin (a channel thread can record no other
+      // private source) may follow it into the channel; DM-origin and
+      // conversation-less research keeps the strict boundary.
+      (createdChannelAllowed &&
+        createdByTask === true &&
+        typeof conversationId === "string" &&
+        payload.allowedDmChannel == null) ||
       payload.channelId === channelId ||
       payload.allowedDmChannel === channelId ||
       (directRecipient !== null && directRecipient === payload.requesterId),

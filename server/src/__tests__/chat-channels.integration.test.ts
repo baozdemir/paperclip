@@ -8878,7 +8878,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
     await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "DROUTINE", text: "Revoked", idempotencyKey: randomUUID() })).rejects.toThrow();
   });
 
-  it("lets a task that read private research publish only into a public channel it created itself", async () => {
+  it("keeps the private research boundary for a task without a channel origin, even in a channel it created", async () => {
     const { executeConnectorTool } = await import("../services/connector-runtime.js");
     await instanceSettingsService(db).updateExperimental({ enableChatConnectors: true });
     const fixture = await seedCompany();
@@ -8886,49 +8886,79 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
     await db.update(chatEndpoints).set({ status: "active" }).where(eq(chatEndpoints.id, endpoint.id));
     const [principal] = await db.insert(chatExternalPrincipals).values({ companyId: fixture.companyId, provider: "slack", providerAccountId: "T-PAPERCLIP", externalId: "UREQUEST" }).returning();
     await db.insert(chatIdentityLinks).values({ companyId: fixture.companyId, endpointId: endpoint.id, principalId: principal.id, paperclipUserId: "owner-user", status: "linked", confirmedAt: new Date() });
-    const [issue] = await db.insert(issues).values({ companyId: fixture.companyId, title: "A request raised in a private channel", status: "todo", assigneeAgentId: fixture.assignedAgentId, responsibleUserId: "owner-user" }).returning();
+    const [issue] = await db.insert(issues).values({ companyId: fixture.companyId, title: "A routine that reads a private channel", status: "todo", assigneeAgentId: fixture.assignedAgentId, responsibleUserId: "owner-user" }).returning();
     const runId = randomUUID();
     await db.insert(heartbeatRuns).values({ id: runId, companyId: fixture.companyId, agentId: fixture.assignedAgentId, status: "running", responsibleUserId: "owner-user", contextSnapshot: { issueId: issue.id, source: "routine" } });
     await initializeRunIdentity(db, { companyId: fixture.companyId, runId, issueId: issue.id, responsibleUserId: "owner-user", cause: "routine" });
     const binding = { companyId: fixture.companyId, agentId: fixture.assignedAgentId, runId, issueId: issue.id, endpointId: endpoint.id };
-    const created: string[] = [];
     const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const method = String(input).split("/").at(-1);
       const args = Object.fromEntries(new URLSearchParams(String(init?.body ?? "")));
       if (method === "users.info") return Response.json({ ok: true, user: { id: "UREQUEST", team_id: "T-PAPERCLIP" } });
-      if (method === "conversations.info") return Response.json({ ok: true, channel: { id: args.channel, is_private: args.channel === "CPRIVATE" || args.channel === "CNEWPRIVATE", is_member: true } });
+      if (method === "conversations.info") return Response.json({ ok: true, channel: { id: args.channel, is_private: args.channel === "CPRIVATE", is_member: true } });
       if (method === "conversations.members") return Response.json({ ok: true, members: ["UREQUEST"] });
-      if (method === "conversations.history") return Response.json({ ok: true, messages: [{ ts: "8200.0", user: "UREQUEST", text: "Customers want an events module" }], has_more: false });
-      if (method === "conversations.create") {
-        const id = args.is_private === "true" ? "CNEWPRIVATE" : "CNEWREQUEST";
-        created.push(id);
-        return Response.json({ ok: true, channel: { id, name: args.name } });
-      }
+      if (method === "conversations.history") return Response.json({ ok: true, messages: [{ ts: "8200.0", user: "UREQUEST", text: "Private planning context" }], has_more: false });
+      if (method === "conversations.create") return Response.json({ ok: true, channel: { id: "CROUTINE", name: args.name } });
       if (method === "conversations.invite") return Response.json({ ok: true, channel: { id: args.channel } });
       if (method === "chat.postMessage") return Response.json({ ok: true, channel: args.channel, ts: "8200.1" });
       throw new Error(`Unexpected Slack operation ${method}`);
     });
     vi.stubGlobal("fetch", upstream);
     onTestFinished(() => vi.unstubAllGlobals());
-    await db.insert(chatEndpointResources).values({ companyId: fixture.companyId, endpointId: endpoint.id, type: "channel", providerResourceId: "CPUBLIC", label: "Public", enabled: true, availability: "available" });
     await expect(executeConnectorTool(db, binding, "slack_history", { channel: "CPRIVATE" })).resolves.toMatchObject({ status: "completed" });
-    // A public channel the task creates itself is a deliberate new destination for its own work.
-    await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "request-events-module", is_private: false, idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
-    expect(created).toEqual(["CNEWREQUEST"]);
+    // Creating an empty public channel is allowed, but research read outside a channel origin never goes there.
+    await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "routine-copy", is_private: false, idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
+    await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "CROUTINE", text: "Private planning context", idempotencyKey: randomUUID() })).rejects.toThrow("Private research may only be delivered in its source channel or a DM with the requester");
+    await expect(executeConnectorTool(db, binding, "slack_invite", { channel: "CROUTINE", users: ["UREQUEST"], idempotencyKey: randomUUID() })).rejects.toThrow("Private research may only be delivered in its source channel or a DM with the requester");
+    expect(upstream.mock.calls.filter(call => String(call[0]).endsWith("chat.postMessage"))).toHaveLength(0);
+  });
+
+  it("lets a request from a private channel open a public channel and publish there, and nowhere else", async () => {
+    const { executeConnectorTool } = await import("../services/connector-runtime.js");
+    await instanceSettingsService(db).updateExperimental({ enableChatConnectors: true });
+    const fixture = await seedCompany();
+    const { callbacks, endpoint } = await configuredSlackEndpoint(fixture, { allowUnlinkedPeople: false });
+    const [principal] = await db.insert(chatExternalPrincipals).values({ companyId: fixture.companyId, provider: "slack", providerAccountId: "T-PAPERCLIP", externalId: "UREQUEST" }).returning();
+    await db.insert(chatIdentityLinks).values({ companyId: fixture.companyId, endpointId: endpoint.id, principalId: principal.id, paperclipUserId: "owner-user", status: "linked", confirmedAt: new Date() });
+    const thread = makeThread({ channelId: "slack:CREQPRIV", id: "slack:CREQPRIV:8300.1", name: "private-team" });
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread: thread.thread, message: makeMessage({ id: "8300.1", text: "@maya request: an events module", mentioned: true, userId: "UREQUEST" }), trigger: "mention" });
+    const [conversation] = await readChatConversationsByEndpointId(endpoint.id);
+    const [action] = await db.select().from(chatActions).where(and(eq(chatActions.endpointId, endpoint.id), eq(chatActions.kind, "inbound_wakeup")));
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({ id: runId, companyId: fixture.companyId, agentId: fixture.assignedAgentId, status: "running", invocationSource: "assignment", responsibleUserId: "owner-user", contextSnapshot: { issueId: conversation.issueId } });
+    await initializeRunIdentity(db, { companyId: fixture.companyId, runId, issueId: conversation.issueId, responsibleUserId: "owner-user", messageIds: [String(action.payload.commentId)], cause: "instruction" });
+    const binding = { companyId: fixture.companyId, agentId: fixture.assignedAgentId, runId, issueId: conversation.issueId };
+    const created: string[] = [];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = String(input).split("/").at(-1);
+      const args = Object.fromEntries(new URLSearchParams(String(init?.body ?? "")));
+      if (method === "users.info") return Response.json({ ok: true, user: { id: "UREQUEST", team_id: "T-PAPERCLIP" } });
+      if (method === "conversations.info") return Response.json({ ok: true, channel: { id: args.channel, is_member: true,
+        is_private: args.channel === "CREQPRIV" || args.channel === "CNEWPRIVATE", is_ext_shared: args.channel === "CSHARED" } });
+      if (method === "conversations.members") return Response.json({ ok: true, members: ["UREQUEST"] });
+      if (method === "conversations.create") {
+        const id = args.is_private === "true" ? "CNEWPRIVATE" : args.name === "request-shared" ? "CSHARED" : "CNEWREQUEST";
+        created.push(id);
+        return Response.json({ ok: true, channel: { id, name: args.name } });
+      }
+      if (method === "conversations.invite") return Response.json({ ok: true, channel: { id: args.channel } });
+      if (method === "chat.postMessage") return Response.json({ ok: true, channel: args.channel, ts: "8300.2" });
+      throw new Error(`Unexpected Slack operation ${method}`);
+    });
+    vi.stubGlobal("fetch", upstream);
+    onTestFinished(() => vi.unstubAllGlobals());
+    await db.insert(chatEndpointResources).values({ companyId: fixture.companyId, endpointId: endpoint.id, type: "channel", providerResourceId: "CPUBLIC", label: "Public", enabled: true, availability: "available" });
+    await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "request-events", is_private: false, idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
+    expect(await db.select().from(chatActions).where(and(eq(chatActions.endpointId, endpoint.id), eq(chatActions.kind, "slack_private_source")))).toHaveLength(1);
     await expect(executeConnectorTool(db, binding, "slack_invite", { channel: "CNEWREQUEST", users: ["UREQUEST"], idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
-    await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "CNEWREQUEST", text: "Customers want an events module", idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
-    // Every other destination keeps the private research boundary.
-    await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "CPUBLIC", text: "Private research", idempotencyKey: randomUUID() })).rejects.toThrow();
+    await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "CNEWREQUEST", text: "Request: an events module", idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
+    // Every other destination keeps the boundary: an existing channel, a private channel, a channel shared outside the workspace.
+    await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "CPUBLIC", text: "Request: an events module", idempotencyKey: randomUUID() })).rejects.toThrow("Private research may only be delivered in its source channel or a DM with the requester");
     await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "request-private-copy", is_private: true, idempotencyKey: randomUUID() })).rejects.toThrow("before reading private research");
-    expect(created).toEqual(["CNEWREQUEST"]);
-    // Another task cannot borrow the creating task's channel to publish its own private research.
-    const [otherIssue] = await db.insert(issues).values({ companyId: fixture.companyId, title: "Another private task", status: "todo", assigneeAgentId: fixture.assignedAgentId, responsibleUserId: "owner-user" }).returning();
-    const otherRunId = randomUUID();
-    await db.insert(heartbeatRuns).values({ id: otherRunId, companyId: fixture.companyId, agentId: fixture.assignedAgentId, status: "running", responsibleUserId: "owner-user", contextSnapshot: { issueId: otherIssue.id, source: "routine" } });
-    await initializeRunIdentity(db, { companyId: fixture.companyId, runId: otherRunId, issueId: otherIssue.id, responsibleUserId: "owner-user", cause: "routine" });
-    const other = { ...binding, runId: otherRunId, issueId: otherIssue.id };
-    await expect(executeConnectorTool(db, other, "slack_history", { channel: "CPRIVATE" })).resolves.toMatchObject({ status: "completed" });
-    await expect(executeConnectorTool(db, other, "slack_post_message", { channel: "CNEWREQUEST", text: "Other private research", idempotencyKey: randomUUID() })).rejects.toThrow();
+    await expect(executeConnectorTool(db, binding, "slack_create_channel", { name: "request-shared", is_private: false, idempotencyKey: randomUUID() })).resolves.toMatchObject({ status: "completed" });
+    await expect(executeConnectorTool(db, binding, "slack_post_message", { channel: "CSHARED", text: "Request: an events module", idempotencyKey: randomUUID() })).rejects.toThrow("Private research may only be delivered in its source channel or a DM with the requester");
+    expect(created).toEqual(["CNEWREQUEST", "CSHARED"]);
+    expect(upstream.mock.calls.filter(call => String(call[0]).endsWith("chat.postMessage"))).toHaveLength(1);
   });
 
   it("keeps Slack tools callable after a native task continuation without wake JSON", async () => {
