@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, companyMemberships, createDb } from "@paperclipai/db";
+import { agents, companies, companyMemberships, createDb, issues } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { issueService } from "../services/issues.js";
 
@@ -20,18 +20,20 @@ const support = await getEmbeddedPostgresTestSupport();
     agentId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Single connection", issuePrefix: "ONE", requireBoardApprovalForNewAgents: false });
     await db.insert(agents).values({ id: agentId, companyId, name: "Worker", role: "engineer", status: "idle", adapterType: "process" });
-    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "member-user", status: "active", membershipRole: "member" });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "member-user", status: "active", membershipRole: "owner" });
   }, 90_000);
   afterAll(async () => {
     await db?.$client.end({ timeout: 0 });
     await database?.cleanup();
   });
 
-  const withinTransaction = (data: Parameters<ReturnType<typeof issueService>["create"]>[1]) =>
+  const oneConnection = <T>(run: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>) =>
     Promise.race([
-      db.transaction((tx) => issueService(db).create(companyId, data, tx)),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("issue creation waited for a second pooled connection")), 10_000)),
+      db.transaction(run),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("waited for a second pooled connection")), 10_000)),
     ]);
+  const withinTransaction = (data: Parameters<ReturnType<typeof issueService>["create"]>[1]) =>
+    oneConnection((tx) => issueService(db).create(companyId, data, tx));
 
   it("creates an agent-assigned task using only the caller's transaction", async () => {
     await expect(withinTransaction({ title: "Chat task", status: "todo", assigneeAgentId: agentId })).resolves.toMatchObject({ assigneeAgentId: agentId });
@@ -39,5 +41,10 @@ const support = await getEmbeddedPostgresTestSupport();
 
   it("creates a user-assigned task using only the caller's transaction", async () => {
     await expect(withinTransaction({ title: "User task", status: "todo", assigneeUserId: "member-user" })).resolves.toMatchObject({ assigneeUserId: "member-user" });
+  }, 20_000);
+
+  it("reopens a done task using only the caller's transaction (a follow-up in an old Slack thread)", async () => {
+    const [done] = await db.insert(issues).values({ companyId, title: "Done chat task", status: "done", priority: "medium", assigneeAgentId: agentId }).returning();
+    await expect(oneConnection((tx) => issueService(db).update(done!.id, { status: "todo", actorUserId: "member-user" }, tx))).resolves.toMatchObject({ status: "todo" });
   }, 20_000);
 });

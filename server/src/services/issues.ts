@@ -10921,8 +10921,10 @@ export function issueService(db: Db) {
           );
         }
       }
+      // A caller's transaction (inbound chat admission reopens a done task while holding its endpoint row) keeps this
+      // read on that transaction: a second pooled connection may never come.
       const isolatedWorkspacesEnabled = (
-        await instanceSettings.getExperimental()
+        await (dbOrTx === db ? instanceSettings : instanceSettingsService(dbOrTx as Db)).getExperimental()
       ).enableIsolatedWorkspaces;
       if (options.bindRuntimeSharedWorkspace) {
         const workspaceId = issueData.executionWorkspaceId ?? existing.executionWorkspaceId;
