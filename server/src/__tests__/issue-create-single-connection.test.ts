@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, companyMemberships, createDb, issues } from "@paperclipai/db";
+import { eq } from "drizzle-orm";
+import { agents, companies, companyMemberships, createDb, executionWorkspaces, issues, projects, projectWorkspaces } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { issueService } from "../services/issues.js";
 
@@ -45,6 +46,22 @@ const support = await getEmbeddedPostgresTestSupport();
 
   it("reopens a done task using only the caller's transaction (a follow-up in an old Slack thread)", async () => {
     const [done] = await db.insert(issues).values({ companyId, title: "Done chat task", status: "done", priority: "medium", assigneeAgentId: agentId }).returning();
+    await expect(oneConnection((tx) => issueService(db).update(done!.id, { status: "todo", actorUserId: "member-user" }, tx))).resolves.toMatchObject({ status: "todo" });
+  }, 20_000);
+
+  it("reopens a done task bound to its run's workspace using only the caller's transaction", async () => {
+    // Every Slack task that ran keeps the workspace its first run created; reopening validates it.
+    const [done] = await db.insert(issues).values({ companyId, title: "Done chat task with a workspace", status: "done", priority: "medium", assigneeAgentId: agentId }).returning();
+    const [workspace] = await db.insert(executionWorkspaces).values({ companyId, sourceIssueId: done!.id, mode: "adapter_managed",
+      strategyType: "project_primary", name: "ONE-1", status: "active", cwd: "/tmp/single-connection-ws", providerType: "local_fs" } as typeof executionWorkspaces.$inferInsert).returning();
+    await db.update(issues).set({ executionWorkspaceId: workspace!.id, executionWorkspacePreference: "reuse_existing" }).where(eq(issues.id, done!.id));
+    await expect(oneConnection((tx) => issueService(db).update(done!.id, { status: "todo", actorUserId: "member-user" }, tx))).resolves.toMatchObject({ status: "todo" });
+  }, 20_000);
+
+  it("reopens a done project task with a project workspace using only the caller's transaction", async () => {
+    const [project] = await db.insert(projects).values({ companyId, name: "Single connection project" }).returning();
+    const [source] = await db.insert(projectWorkspaces).values({ companyId, projectId: project!.id, name: "Source", cwd: "/tmp/single-connection-source", isPrimary: true }).returning();
+    const [done] = await db.insert(issues).values({ companyId, title: "Done project task", status: "done", priority: "medium", assigneeAgentId: agentId, projectId: project!.id, projectWorkspaceId: source!.id }).returning();
     await expect(oneConnection((tx) => issueService(db).update(done!.id, { status: "todo", actorUserId: "member-user" }, tx))).resolves.toMatchObject({ status: "todo" });
   }, 20_000);
 });
