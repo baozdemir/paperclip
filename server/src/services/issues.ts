@@ -7860,8 +7860,8 @@ export function issueService(db: Db) {
     });
   }
 
-  async function assertAssignableUser(companyId: string, userId: string) {
-    const membership = await db
+  async function assertAssignableUser(companyId: string, userId: string, runner: Db | DbTransaction = db) {
+    const membership = await runner
       .select({ id: companyMemberships.id })
       .from(companyMemberships)
       .where(
@@ -11116,8 +11116,11 @@ export function issueService(db: Db) {
         runIds: [actorRunId, issueData.originRunId],
       });
       issueData.title = resolvedTitle;
+      // A caller's transaction may hold row locks that every other pooled connection waits for (inbound chat
+      // admission holds its endpoint row): its reads must stay on that transaction, never take a second connection.
+      const precheckDb = (dbOrTx === db ? db : dbOrTx) as Db;
       const isolatedWorkspacesEnabled = (
-        await instanceSettings.getExperimental()
+        await (dbOrTx === db ? instanceSettings : instanceSettingsService(precheckDb)).getExperimental()
       ).enableIsolatedWorkspaces;
       if (!isolatedWorkspacesEnabled) {
         delete issueData.executionWorkspaceId;
@@ -11134,12 +11137,12 @@ export function issueService(db: Db) {
         throw unprocessable("Non-conversation issues cannot have scope 'chat'");
       }
       if (data.assigneeAgentId) {
-        await assertAssignableAgent(db, companyId, data.assigneeAgentId, {
+        await assertAssignableAgent(precheckDb, companyId, data.assigneeAgentId, {
           kind: "work",
         });
       }
       if (data.assigneeUserId) {
-        await assertAssignableUser(companyId, data.assigneeUserId);
+        await assertAssignableUser(companyId, data.assigneeUserId, precheckDb);
       }
       if (
         data.status === "in_progress" &&
