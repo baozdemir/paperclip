@@ -142,6 +142,7 @@ export async function authorizeSlackWrite(
       channel.is_private !== true &&
         channel.is_im !== true &&
         channel.is_mpim !== true &&
+        channel.is_shared !== true &&
         channel.is_ext_shared !== true &&
         channel.is_pending_ext_shared !== true,
     ))
@@ -190,6 +191,9 @@ export async function recordSlackReadBoundary(
         allowedDmChannel: authority.conversation?.isDirectMessage
           ? authority.conversation.externalConversationId.replace(/^slack:/, "")
           : null,
+        // A private channel, not a DM or a group DM (Slack admits a group DM as a channel thread): only this kind may
+        // follow its task into a public channel the task created (slackPublicationAllowed).
+        privateChannel: channel.is_private === true && channel.is_im !== true && channel.is_mpim !== true,
       },
     })
     .onConflictDoNothing();
@@ -239,7 +243,8 @@ export async function slackPublicationAllowed(
       (createdChannelAllowed &&
         createdByTask === true &&
         typeof conversationId === "string" &&
-        payload.allowedDmChannel == null) ||
+        payload.allowedDmChannel == null &&
+        payload.privateChannel === true) ||
       payload.channelId === channelId ||
       payload.allowedDmChannel === channelId ||
       (directRecipient !== null && directRecipient === payload.requesterId),
