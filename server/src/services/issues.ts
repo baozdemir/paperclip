@@ -11094,8 +11094,13 @@ export function issueService(db: Db) {
           ? { ...nextExecutionWorkspaceSettings }
           : null;
       }
-      if (nextProjectWorkspaceId) await assertValidProjectWorkspace(existing.companyId, null, nextProjectWorkspaceId);
-      if (nextExecutionWorkspaceId) await assertValidExecutionWorkspace(existing.companyId, null, nextExecutionWorkspaceId);
+      // Validate only a workspace this update binds: an unchanged binding was validated when it was set, and the
+      // re-check read the pool even inside a caller's transaction (a reopened Slack task keeps the workspace its
+      // first run created; admission reopens it while holding its endpoint row, STALL-1).
+      if (nextProjectWorkspaceId && nextProjectWorkspaceId !== existing.projectWorkspaceId)
+        await assertValidProjectWorkspace(existing.companyId, null, nextProjectWorkspaceId);
+      if (nextExecutionWorkspaceId && nextExecutionWorkspaceId !== existing.executionWorkspaceId)
+        await assertValidExecutionWorkspace(existing.companyId, null, nextExecutionWorkspaceId);
       if (
         isolatedWorkspacesEnabled &&
         issueData.executionWorkspaceSettings !== undefined
