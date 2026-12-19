@@ -75,11 +75,19 @@ export function dueChatAction(kind: ScheduledChatAction, now = Date.now()) {
   return and(pendingChatAction(kind), lte(chatActionDeadline(kind), now));
 }
 
+/** Only these kinds' deadlines read the endpoint; the others need no join. */
+const CHAT_ACTION_DEADLINE_NEEDS_ENDPOINT = new Set<ScheduledChatAction>([
+  "slack_board_message",
+  "slash_task_start",
+  "slack_session_sync",
+]);
+
 export async function nextChatActionAt(db: Db, kind: ScheduledChatAction): Promise<number | null> {
-  const [row] = await db.select({ at: sql<string | null>`min(${chatActionDeadline(kind)})` })
-    .from(chatActions)
-    .leftJoin(chatEndpoints, and(eq(chatEndpoints.id, chatActions.endpointId), eq(chatEndpoints.companyId, chatActions.companyId)))
-    .where(pendingChatAction(kind));
+  const base = db.select({ at: sql<string | null>`min(${chatActionDeadline(kind)})` }).from(chatActions);
+  const query = CHAT_ACTION_DEADLINE_NEEDS_ENDPOINT.has(kind)
+    ? base.leftJoin(chatEndpoints, and(eq(chatEndpoints.id, chatActions.endpointId), eq(chatEndpoints.companyId, chatActions.companyId)))
+    : base;
+  const [row] = await query.where(pendingChatAction(kind));
   return row?.at == null ? null : Number(row.at);
 }
 
