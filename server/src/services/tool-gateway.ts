@@ -1324,14 +1324,19 @@ function buildHumanizedActionPreview(input: {
       ? `${actionName}. This can permanently change or remove data.`
       : actionName;
 
+  const shortenedNote = "… (shortened; open in Paperclip for the full details)";
+  // The summary is cut at 4,000 characters and then no longer parses; a list or
+  // a bare value has no named fields. Neither may look like a call without arguments.
   let parsed: unknown;
   try {
     parsed = JSON.parse(input.argumentsSummary.summary);
   } catch {
-    return trustLine;
+    return `${trustLine} · ${shortenedNote}`;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    return trustLine;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const empty = parsed === null || parsed === "" || (Array.isArray(parsed) && parsed.length === 0);
+    return empty ? trustLine : `${trustLine} · ${shortenedNote}`;
+  }
 
   const fieldLines: string[] = [];
   // An approver must see when the preview leaves something out: a value cut at
@@ -1354,7 +1359,7 @@ function buildHumanizedActionPreview(input: {
     fieldLines.push(`**${humanizeArgumentKey(key)}:** ${rendered}`);
   }
 
-  const note = shortened ? ["… (shortened; open in Paperclip for the full details)"] : [];
+  const note = shortened ? [shortenedNote] : [];
   if (fieldLines.length === 0 && !shortened) return trustLine;
   return [trustLine, ...fieldLines, ...note].join(" · ");
 }

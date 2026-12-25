@@ -110,6 +110,30 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: action approvals", ()
     expect(preview).toContain("… (shortened; open in Paperclip for the full details)");
   });
 
+  // The summary the preview is built from is cut at 4,000 characters, so a larger call has no readable fields left.
+  it.each([
+    { name: "arguments too large to summarize", parameters: { noteId: "n1", body: "x".repeat(4_500) }, shortened: true },
+    { name: "a list instead of named arguments", parameters: ["delete", "everything"], shortened: true },
+    { name: "a bare text argument", parameters: "delete everything", shortened: true },
+    { name: "no arguments", parameters: {}, shortened: false },
+    { name: "an empty list", parameters: [], shortened: false },
+    { name: "a null argument", parameters: null, shortened: false },
+    { name: "absent arguments", parameters: undefined, shortened: false },
+  ])("says on the approval preview when no field can be shown: $name", async ({ parameters, shortened }) => {
+    const { company, agent, run } = await createRunFixture(db);
+    await db.insert(toolPolicies).values(reviewNotePolicyRow(company));
+    const gateway = createTestToolGatewayService(db);
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+
+    await expect(gateway.executeTool({ sessionToken: session.token, tool: "mcp-remote-fixture:update_note", parameters }))
+      .rejects.toMatchObject({ reasonCode: "approval_required" });
+
+    const [actionRequest] = await db.select().from(toolActionRequests);
+    expect(actionRequest.previewMarkdown).toBe(shortened
+      ? "Remote fixture update note · … (shortened; open in Paperclip for the full details)"
+      : "Remote fixture update note");
+  });
+
   it("keeps argument text from forming lines, links or mentions on the approval preview", async () => {
     const { company, agent, run } = await createRunFixture(db);
     await db.insert(toolPolicies).values(reviewNotePolicyRow(company));
