@@ -320,6 +320,8 @@ import { agentGrantPreference, agentGrantScope } from "./tool-access/connections
 const DEFAULT_SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 60 * 60 * 1000;
 const DEFAULT_TOOL_TIMEOUT_MS = 60_000;
+// The state a person reviewed for a production action goes stale: its approval is good for an hour.
+const INDIVIDUAL_REVIEW_TTL_MS = 60 * 60 * 1000;
 
 export function resolveCredentialGrantKind(
   policy: "shared" | "per_user" | "per_user_with_fallback" | "per_agent",
@@ -3220,7 +3222,7 @@ export function createToolGatewayService(
     // Human review has no implicit token/session deadline. Explicit action
     // deadlines, task closure and current authorization still gate execution.
     // A production action under execution review keeps its one-hour deadline: the reviewed state goes stale.
-    const expiresAt = actionRequest.expiresAt ?? (individualReview ? new Date(Date.now() + 60 * 60 * 1000) : null);
+    const expiresAt = actionRequest.expiresAt ?? (individualReview ? new Date(Date.now() + INDIVIDUAL_REVIEW_TTL_MS) : null);
 
     let signedArguments: ReturnType<typeof signToolArguments>;
     try {
@@ -12817,6 +12819,9 @@ export function createToolGatewayService(
           );
         }
         const pendingActionRequest = recorded.actionRequest;
+        const individualReview = requiresIndividualExecutionReview(
+          await connectionExecutionReview(db, input.companyId, tool.connectionId ?? null),
+          tool.upstreamToolName ?? tool.name, requestedParameters);
         const canonicalArguments = canonicalToolArguments(requestedParameters);
         const canonicalArgumentsHash = toolRequestIdentityHash(requestedParameters, options.toolActionSigningSecret);
         const approvalSnapshot = await connectedRemoteApprovalSnapshot(
@@ -12885,7 +12890,7 @@ export function createToolGatewayService(
             canonicalArgumentsSummary: argumentValidation.summary,
             signedArguments,
             previewMarkdown,
-            expiresAt: pendingActionRequest.expiresAt,
+            expiresAt: pendingActionRequest.expiresAt ?? (individualReview ? new Date(Date.now() + INDIVIDUAL_REVIEW_TTL_MS) : null),
             updatedAt: new Date(),
           })
           .where(eq(toolActionRequests.id, pendingActionRequest.id)));

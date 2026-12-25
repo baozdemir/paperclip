@@ -43,6 +43,17 @@ suite("mandatory production execution review", () => {
     expect((await db.select().from(toolInvocations).where(eq(toolInvocations.id, request!.invocationId)))[0]!.status).toBe("succeeded");
   });
 
+  it("gives a guarded call from the connection Test tab the same one-hour deadline", async () => {
+    const f = await fixture(db);
+    await f.gateway.executeTestCall({ companyId: f.company.id, connectionId: f.connection.id, agentId: f.agent.id,
+      userId: "owner-user", toolName: "run", parameters: f.parameters });
+    const [action] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, f.company.id));
+    const minutes = ((action!.expiresAt?.getTime() ?? 0) - Date.now()) / 60_000;
+    expect(action!.status).toBe("pending");
+    expect(minutes).toBeGreaterThan(55);
+    expect(minutes).toBeLessThanOrEqual(60);
+  });
+
   it("requires a fresh review despite remembered trust and never offers remember permission", async () => {
     const f = await fixture(db);
     await db.insert(toolPolicies).values({ companyId: f.company.id, name: "Old broad allow", policyType: "allow", priority: 1, selectors: { connectionId: f.connection.id } });
