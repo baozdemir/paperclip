@@ -572,6 +572,36 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     expect((await db.select().from(issueComments).where(eq(issueComments.id, comment.id)))[0].body).toBe(comment.body);
   });
 
+  it("reads the next turn's owner, routine and session on the release transaction", async () => {
+    const companyId = await seedCompany(), agentId = await seedAgent({ companyId });
+    const issueId = await seedIssue({ companyId, status: "todo", assigneeAgentId: agentId });
+    const runId = await seedRun({ companyId, agentId, status: "succeeded", contextSnapshot: { issueId } });
+    await db.update(heartbeatRuns).set({ finishedAt: new Date() }).where(eq(heartbeatRuns.id, runId));
+    const [comment] = await db.insert(issueComments).values({ companyId, issueId, authorType: "user", authorUserId: "responsible-user", body: "Next" }).returning();
+    await seedDeferredWake({ companyId, agentId, issueId, requestedByActorId: "responsible-user",
+      payload: { _paperclipWakeContext: { issueId, wakeReason: "issue_commented", wakeCommentIds: [comment.id] } } });
+    // The release holds the task's lock: a read on the pool would wait for the connection the release itself uses.
+    const single = createDb(external ?? tempDb!.connectionString, { maxConnections: 1 });
+    try {
+      const read = async (reader: Pick<Db, "select">) => { await reader.select({ id: issues.id }).from(issues).limit(1); };
+      const release = createReleaseIssueExecution({
+        issueLock: createPostgresWakeQueueAdapter(single, {
+          getRoutineEnv: async (_input, reader) => { await read(reader); return { routineId: null, env: null, responsibleUserId: null }; },
+          resolveResponsibleUserId: async (_input, reader) => { await read(reader); return "responsible-user"; },
+          resolveSessionBeforeForWakeup: async (_input, reader) => { await read(reader); return null; },
+        }),
+        recovery: { escalateStrandedAssignedIssue: async () => undefined, escalateStrandedRecoveryIssueInPlace: async () => undefined },
+      });
+      const released = await Promise.race([
+        release({ companyId, runId, now: new Date(), suppressImmediateRecovery: true, resumeStrandedQueue: true }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("waited for a second pooled connection")), 10_000)),
+      ]);
+      expect(released.outcome.kind).toBe("promoted");
+    } finally {
+      await single.$client.end({ timeout: 0 });
+    }
+  }, 20_000);
+
   it.each(["queued", "running", "scheduled_retry", "cancelled"])("preserves a stranded queue when another agent has a newer %s turn", async status => {
     const companyId = await seedCompany();
     const agentId = await seedAgent({ companyId });
