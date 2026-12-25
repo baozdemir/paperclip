@@ -186,12 +186,7 @@ export function slackMessageMeetsMentionRequirement(
   trigger: ChatSdkMessageCallbackEvent["trigger"],
   message: Pick<Message, "id" | "isMention"> & { raw?: unknown },
 ): boolean {
-  if (
-    !endpoint.requireAtMention ||
-    thread.isDM ||
-    (Boolean(message.id) && slackOrphanFollowUp(thread.id, message.id))
-  ) {
-    return true;
-  }
+  // A reply in a thread needs a mention too: people talk to each other there.
+  if (!endpoint.requireAtMention || thread.isDM) return true;
   return slackMessageMentionedBot(endpoint, trigger, message);
 }

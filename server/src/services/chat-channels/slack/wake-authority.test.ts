@@ -13,10 +13,10 @@ describe("Slack channel mention policy", () => {
     expect(slackDeliveryMeetsMentionRequirement({ requireAtMention: false }, root)).toBe(true);
   });
 
-  it("allows replies with a known message ID in a channel thread", () => {
+  it("requires a mention on a reply in a channel thread too", () => {
     expect(slackDeliveryMeetsMentionRequirement({ requireAtMention: true }, {
       ...root, message: { ...root.message, providerMessageId: "7300.000002" },
-    })).toBe(true);
+    })).toBe(false);
   });
 
   it.each([
