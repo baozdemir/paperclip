@@ -155,6 +155,35 @@ describeEmbeddedPostgres("chat channels: slack publication order", () => {
       expect(notice).toMatchObject({ state: "delivery_unknown" });
     });
 
+    it("does not hold the next reply behind an unconfirmed \"Response sent.\" edit", async () => {
+      const f = await unconfirmedWorkingFixture();
+      // The answer is out; the edit that turns "working…" into "Response sent." could not be confirmed.
+      const [closed] = await db
+        .insert(chatPublications)
+        .values({
+          companyId: f.fixture.companyId,
+          endpointId: f.conversation.endpointId,
+          conversationId: f.conversation.id,
+          issueId: f.conversation.issueId,
+          idempotencyKey: `run:${f.runId}:completed:${f.conversation.endpointId}:slack-progress-close:${f.working.id}`,
+          payload: { text: "Response sent.", progressState: "completed" },
+          state: "delivery_unknown",
+        })
+        .returning();
+      const comment = await addSelectedChatFinal({
+        agentId: f.fixture.assignedAgentId,
+        body: "One more thing.",
+        companyId: f.fixture.companyId,
+        issueId: f.conversation.issueId,
+        runId: f.runId,
+      });
+      await f.service.processPendingPublications();
+      const [reply] = await db.select().from(chatPublications).where(eq(chatPublications.commentId, comment.id));
+      expect(reply).toMatchObject({ state: "published" });
+      const [edit] = await db.select().from(chatPublications).where(eq(chatPublications.id, closed.id));
+      expect(edit).toMatchObject({ state: "delivery_unknown" });
+    });
+
     it("logs the provider error behind an unconfirmed publication", async () => {
       const warning = vi.spyOn(chatAttachmentLogger, "warn");
       try {
