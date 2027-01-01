@@ -639,6 +639,7 @@ type HeaderPolicyConfig = {
     | "run_id"
     | "gateway_session_id"
     | "correlation_id"
+    | "requester_user_id"
   >;
 };
 
@@ -4341,7 +4342,8 @@ export function createToolGatewayService(
         value === "project_id" ||
         value === "run_id" ||
         value === "gateway_session_id" ||
-        value === "correlation_id",
+        value === "correlation_id" ||
+        value === "requester_user_id",
     );
 
     return {
@@ -4406,10 +4408,13 @@ export function createToolGatewayService(
       run_id: session.runId,
       gateway_session_id: session.id,
       correlation_id: randomUUID(),
+      // The person a per_user grant would act for. Without a captured run identity there is none to name.
+      requester_user_id: session.createdByUserId ?? (session.identityContextId ? (session.responsibleUserId ?? null) : null),
     };
     for (const key of policy.metadataHeaders) {
       const value = values[key];
-      if (value) headers[`x-paperclip-${key.replace(/_/g, "-")}`] = value;
+      const name = `x-paperclip-${key.replace(/_/g, "-")}`;
+      if (value) headers[name] = value;
     }
     return headers;
   }
@@ -4510,6 +4515,7 @@ export function createToolGatewayService(
     }
 
     const metadataHeaders = metadataHeadersForSession(input.session, policy);
+    if (policy.metadataHeaders.includes("requester_user_id")) delete headers["x-paperclip-requester-user-id"];
     for (const [name, value] of Object.entries(metadataHeaders)) {
       if (reservedHeaders.has(name)) continue;
       if (managedCredentialHeaders.has(name)) {

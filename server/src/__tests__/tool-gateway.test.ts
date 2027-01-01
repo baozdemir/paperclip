@@ -69,6 +69,7 @@ import {
 import { createToolGatewayService, ToolGatewayHttpError } from "../services/tool-gateway.js";
 import { resolveConnectionGrantSecret } from "../services/connection-credentials.js";
 import { secretService } from "../services/secrets.js";
+import { initializeRunIdentity } from "../services/run-identity.js";
 import * as cogneeBridge from "../services/cognee-connection.js";
 import { createKvDemoHttpServer, type KvDemoHttpServer } from "../../../packages/kv-demo-mcp-server/src/http.js";
 import {
@@ -3825,6 +3826,40 @@ rl.on("line", (line) => {
     } finally {
       await fake.close();
     }
+  });
+
+  it("names the person a run acts for to a connection that asks, and nobody else", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const remote = await createRemoteMcpTool(db, company.id, {
+      toolName: "where_am_i",
+      connectionConfig: { headerPolicy: {
+        metadata: { forward: ["requester_user_id", "issue_id"] },
+        passthrough: { allow: ["x-paperclip-requester-user-id"] },
+        staticHeaders: { "x-paperclip-requester-user-id": "static-person" },
+      } },
+    });
+    await allowAllToolsForAgent(db, company.id, agent.id);
+    const seen: Array<string | null> = [];
+    const gateway = createTestToolGatewayService(db, { remoteHttpRequest: async (_url, init) => {
+      seen.push(new Headers(init.headers).get("x-paperclip-requester-user-id"));
+      const body = JSON.parse(String(init.body)) as { id: string };
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "here" }] } });
+    } });
+    const callAs = async (responsibleUserId: string | null, cause: string) => {
+      const { issue, run } = await createIssueAndRun(db, company.id, agent.id);
+      if (responsibleUserId) await createActiveMember(db, company.id, responsibleUserId);
+      await db.update(heartbeatRuns).set({ responsibleUserId }).where(eq(heartbeatRuns.id, run.id));
+      await initializeRunIdentity(db, { companyId: company.id, runId: run.id, issueId: issue.id, responsibleUserId, cause });
+      const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+      const tool = (await gateway.listToolsForSession(session.token)).find((item) => item.connectionId === remote.connection.id)!;
+      await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: { key: randomUUID() },
+        callerHeaders: { "x-paperclip-requester-user-id": "forged-person" } })).resolves.toMatchObject({ status: "completed" });
+    };
+    await callAs("alice", "instruction");
+    await callAs("bob", "instruction");
+    await callAs(null, "company_default");
+    expect(seen).toEqual(["alice", "bob", null]);
   });
 
   it("keeps managed credentials authoritative even when legacy override flags are set", async () => {
