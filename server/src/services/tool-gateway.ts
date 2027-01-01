@@ -489,8 +489,8 @@ export interface ToolGatewaySession {
   responsibleUserId?: string | null;
   /** Captured by the controller for this request, never accepted from tool arguments. */
   identityContextId?: string | null;
-  /** Messages of more than one person reached this run: it cannot be said whose request a call serves. */
-  severalRequesters?: boolean;
+  /** One person stands behind everything this run was asked. Only an explicit true names them to a connection. */
+  soleRequester?: boolean;
   /** Set only after verifying the signed approved action. */
   approvedSlackInvocationId?: string;
   /** Set only after the signed review is verified. */
@@ -1087,6 +1087,25 @@ function safeClientMetadata(
 
 function rateLimitWindowStart(current: number, windowMs: number) {
   return new Date(Math.floor(current / windowMs) * windowMs);
+}
+
+/** Everyone whose messages a run works on. A run without a message of its own (a retry, a repair, an answered card) goes on
+ * with what the run before it was asked, so that one's people count too. */
+export async function runRequesters(db: Db, companyId: string, runId: string): Promise<Set<string>> {
+  const people = new Set<string>();
+  for (let run: string | undefined = runId, depth = 0; run && depth < 10; depth++) {
+    const contexts: Array<{ id: string; person: string | null; messageId: string | null; parent: string | null }> = await db
+      .select({ id: runIdentityContexts.id, person: runIdentityContexts.responsibleUserId, messageId: runIdentityContexts.messageId, parent: runIdentityContexts.parentContextId })
+      .from(runIdentityContexts)
+      .where(and(eq(runIdentityContexts.companyId, companyId), eq(runIdentityContexts.runId, run)));
+    for (const { person } of contexts) if (person) people.add(person);
+    if (people.size > 1 || contexts.some((context) => context.messageId)) break;
+    const own = new Set(contexts.map((context) => context.id)), before = contexts.find((context) => context.parent && !own.has(context.parent))?.parent;
+    const [earlier]: Array<{ runId: string }> = before ? await db.select({ runId: runIdentityContexts.runId }).from(runIdentityContexts)
+      .where(and(eq(runIdentityContexts.companyId, companyId), eq(runIdentityContexts.id, before))) : [];
+    run = earlier?.runId;
+  }
+  return people;
 }
 
 function gatewaySessionFromRow(
@@ -2839,14 +2858,9 @@ export function createToolGatewayService(
       agentId: session.agentId,
       runId: session.runId,
     }, { readScope: "identity" });
-    const requesters = await db
-      .selectDistinct({ userId: runIdentityContexts.responsibleUserId })
-      .from(runIdentityContexts)
-      .where(and(eq(runIdentityContexts.companyId, session.companyId), eq(runIdentityContexts.runId, session.runId), isNotNull(runIdentityContexts.responsibleUserId)))
-      .limit(2);
     return {
       ...session,
-      severalRequesters: requesters.length > 1,
+      soleRequester: (await runRequesters(db, session.companyId, session.runId)).size === 1,
       identityContextId: captured.context?.id,
       responsibleUserId:
         captured.context?.cause === "company_default"
@@ -4418,7 +4432,7 @@ export function createToolGatewayService(
       correlation_id: randomUUID(),
       // The person a per_user grant would act for. Without a captured run identity there is none to name, and with the
       // messages of several people in one run the last writer does not stand for the others.
-      requester_user_id: session.createdByUserId ?? (session.identityContextId && !session.severalRequesters ? (session.responsibleUserId ?? null) : null),
+      requester_user_id: session.createdByUserId ?? (session.identityContextId && session.soleRequester === true ? (session.responsibleUserId ?? null) : null),
     };
     for (const key of policy.metadataHeaders) {
       const value = values[key];

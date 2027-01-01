@@ -3862,19 +3862,30 @@ rl.on("line", (line) => {
     await callAs(null, "company_default");
     expect(seen).toEqual(["alice", "bob", null]);
 
-    // Two people's messages in one run: the last one does not answer for the first.
-    const { issue, run } = await createIssueAndRun(db, company.id, agent.id);
-    await db.update(heartbeatRuns).set({ responsibleUserId: "alice" }).where(eq(heartbeatRuns.id, run.id));
-    await initializeRunIdentity(db, { companyId: company.id, runId: run.id, issueId: issue.id, responsibleUserId: "alice", cause: "instruction" });
-    const [first] = await db.select().from(runIdentityContexts).where(eq(runIdentityContexts.runId, run.id));
-    const { id: _id, createdAt: _createdAt, ...copied } = first!;
-    const [second] = await db.insert(runIdentityContexts).values({ ...copied, revision: first!.revision + 1, responsibleUserId: "bob", correlationId: randomUUID(), parentContextId: first!.id }).returning();
-    await db.update(heartbeatRuns).set({ activeIdentityContextId: second!.id }).where(eq(heartbeatRuns.id, run.id));
-    const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
-    const tool = (await gateway.listToolsForSession(session.token)).find((item) => item.connectionId === remote.connection.id)!;
-    await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: { key: randomUUID() } })).resolves.toMatchObject({ status: "completed" });
-    expect(seen.at(-1)).toBeNull();
-    expect(seen).toHaveLength(4);
+    // Two people's messages in one run: the last one does not answer for the first. Nor does a retry without a message of
+    // its own, while a new message in the same thread is its writer's.
+    const context = async (runId: string, revision: number, responsibleUserId: string, messageId: string | null, parentContextId: string | null) => {
+      const [row] = await db.insert(runIdentityContexts).values({ companyId: company.id, runId, revision, responsibleUserId, messageId, parentContextId, cause: "instruction",
+        correlationId: randomUUID(), status: "accepted", acceptedAt: new Date() }).returning();
+      await db.update(heartbeatRuns).set({ responsibleUserId, activeIdentityContextId: row!.id }).where(eq(heartbeatRuns.id, runId));
+      return row!.id;
+    };
+    const named = async (runId: string) => {
+      const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId });
+      const tool = (await gateway.listToolsForSession(session.token)).find((item) => item.connectionId === remote.connection.id)!;
+      await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: { key: randomUUID() } })).resolves.toMatchObject({ status: "completed" });
+      return seen.at(-1);
+    };
+    const nextRun = async () => (await createIssueAndRun(db, company.id, agent.id)).run.id;
+    const both = await nextRun(), retry = await nextRun(), fresh = await nextRun(), alone = await nextRun(), aloneRetry = await nextRun();
+    const last = await context(both, 2, "bob", randomUUID(), await context(both, 1, "alice", randomUUID(), null));
+    expect(await named(both)).toBeNull();
+    await context(retry, 1, "bob", null, last);
+    expect(await named(retry)).toBeNull();
+    await context(fresh, 1, "alice", randomUUID(), last);
+    expect(await named(fresh)).toBe("alice");
+    await context(aloneRetry, 1, "bob", null, await context(alone, 1, "bob", randomUUID(), last));
+    expect(await named(aloneRetry)).toBe("bob");
   });
 
   it("keeps managed credentials authoritative even when legacy override flags are set", async () => {
