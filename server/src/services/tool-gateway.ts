@@ -489,6 +489,8 @@ export interface ToolGatewaySession {
   responsibleUserId?: string | null;
   /** Captured by the controller for this request, never accepted from tool arguments. */
   identityContextId?: string | null;
+  /** Messages of more than one person reached this run: it cannot be said whose request a call serves. */
+  severalRequesters?: boolean;
   /** Set only after verifying the signed approved action. */
   approvedSlackInvocationId?: string;
   /** Set only after the signed review is verified. */
@@ -2837,8 +2839,14 @@ export function createToolGatewayService(
       agentId: session.agentId,
       runId: session.runId,
     }, { readScope: "identity" });
+    const requesters = await db
+      .selectDistinct({ userId: runIdentityContexts.responsibleUserId })
+      .from(runIdentityContexts)
+      .where(and(eq(runIdentityContexts.companyId, session.companyId), eq(runIdentityContexts.runId, session.runId), isNotNull(runIdentityContexts.responsibleUserId)))
+      .limit(2);
     return {
       ...session,
+      severalRequesters: requesters.length > 1,
       identityContextId: captured.context?.id,
       responsibleUserId:
         captured.context?.cause === "company_default"
@@ -4408,8 +4416,9 @@ export function createToolGatewayService(
       run_id: session.runId,
       gateway_session_id: session.id,
       correlation_id: randomUUID(),
-      // The person a per_user grant would act for. Without a captured run identity there is none to name.
-      requester_user_id: session.createdByUserId ?? (session.identityContextId ? (session.responsibleUserId ?? null) : null),
+      // The person a per_user grant would act for. Without a captured run identity there is none to name, and with the
+      // messages of several people in one run the last writer does not stand for the others.
+      requester_user_id: session.createdByUserId ?? (session.identityContextId && !session.severalRequesters ? (session.responsibleUserId ?? null) : null),
     };
     for (const key of policy.metadataHeaders) {
       const value = values[key];

@@ -26,6 +26,7 @@ import {
   connectionGrants,
   createDb,
   heartbeatRuns,
+  runIdentityContexts,
   issueThreadInteractions,
   issues,
   principalPermissionGrants,
@@ -3860,6 +3861,20 @@ rl.on("line", (line) => {
     await callAs("bob", "instruction");
     await callAs(null, "company_default");
     expect(seen).toEqual(["alice", "bob", null]);
+
+    // Two people's messages in one run: the last one does not answer for the first.
+    const { issue, run } = await createIssueAndRun(db, company.id, agent.id);
+    await db.update(heartbeatRuns).set({ responsibleUserId: "alice" }).where(eq(heartbeatRuns.id, run.id));
+    await initializeRunIdentity(db, { companyId: company.id, runId: run.id, issueId: issue.id, responsibleUserId: "alice", cause: "instruction" });
+    const [first] = await db.select().from(runIdentityContexts).where(eq(runIdentityContexts.runId, run.id));
+    const { id: _id, createdAt: _createdAt, ...copied } = first!;
+    const [second] = await db.insert(runIdentityContexts).values({ ...copied, revision: first!.revision + 1, responsibleUserId: "bob", correlationId: randomUUID(), parentContextId: first!.id }).returning();
+    await db.update(heartbeatRuns).set({ activeIdentityContextId: second!.id }).where(eq(heartbeatRuns.id, run.id));
+    const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+    const tool = (await gateway.listToolsForSession(session.token)).find((item) => item.connectionId === remote.connection.id)!;
+    await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: { key: randomUUID() } })).resolves.toMatchObject({ status: "completed" });
+    expect(seen.at(-1)).toBeNull();
+    expect(seen).toHaveLength(4);
   });
 
   it("keeps managed credentials authoritative even when legacy override flags are set", async () => {
