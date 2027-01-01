@@ -44,7 +44,7 @@ export function terminalSessionRoutes(db: Db, options: Parameters<typeof termina
   router.get("/terminal-sessions/:issueId/feed", async (req, res) => {
     assertBoard(req);
     const issueId = req.params.issueId as string;
-    if (!(await ownsDirectSession(db, req.actor, issueId))) throw notFound("Session not found");
+    if (!(await ownsDirectSession(db, req, issueId))) throw notFound("Session not found");
     res.set("Cache-Control", "no-store");
     res.json(await sessions.feed(issueId, feedSchema.parse(req.query).after ?? null));
   });

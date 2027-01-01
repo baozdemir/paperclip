@@ -418,16 +418,20 @@ export async function runRequesters(db: Db, companyId: string, runId: string): P
       if (author) people.add(author);
     }
     const retry = Boolean(run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId), card = run.snapshot?.interactionId;
+    // A message of somebody without an account leaves no context; the run serves it all the same. (A retry repeats the ids.)
+    const wake = run.snapshot?.wakeCommentIds, delivered = [...queuedCommentIdsFromRunContext(run.snapshot), ...(Array.isArray(wake) ? wake : []), run.snapshot?.wakeCommentId].filter(Boolean);
+    if (!retry && delivered.some((id) => !messages.includes(id as string))) return null;
     if (typeof card === "string") {
-      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId }).from(issueThreadInteractions)
+      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId, agent: issueThreadInteractions.resolvedByAgentId }).from(issueThreadInteractions)
         .where(and(eq(issueThreadInteractions.id, card), eq(issueThreadInteractions.companyId, companyId)));
-      if (!interaction) return null;
+      if (!interaction || interaction.agent) return null;
       if (interaction.person) people.add(interaction.person); // nobody answers an expired one
     }
     if (!retry && !card && contexts.some((context) => context.messageId && context.cause !== "steering")) return people;
     if (dispatch.responsibleUserId) people.add(dispatch.responsibleUserId);
     if (people.size > 1) return people;
-    if (!dispatch.parentContextId) return retry ? null : people;
+    // Going on with work whose origin was not recorded, or started by hand by an operator.
+    if (!dispatch.parentContextId) return retry || card || ["manual_user_wake", "queued_comment_interrupt"].includes(dispatch.cause) ? null : people;
     const [earlier] = await db.select({ runId: runIdentityContexts.runId }).from(runIdentityContexts)
       .where(and(eq(runIdentityContexts.id, dispatch.parentContextId), eq(runIdentityContexts.companyId, companyId)));
     if (!earlier) return null;

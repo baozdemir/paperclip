@@ -3905,7 +3905,15 @@ rl.on("line", (line) => {
     for (const [resolvedByUserId, expected] of [["bob", null], ["alice", "alice"]] as const) {
       const [card] = await db.insert(issueThreadInteractions).values({ companyId: company.id, issueId: issue.id, kind: "ask_user_questions", status: "answered", resolvedByUserId, payload: {} as never }).returning();
       expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBe(expected);
+      // Nobody knows whose work it goes on with; and an agent's answer is no person's word.
+      expect(await named(await begin(["alice"], undefined, { snapshot: { interactionId: card!.id } }))).toBeNull();
+      await db.update(issueThreadInteractions).set({ resolvedByUserId: null, resolvedByAgentId: agent.id }).where(eq(issueThreadInteractions.id, card!.id));
+      expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBeNull();
     }
+    // A message of somebody without an account leaves no context: it is not the last member's request.
+    const [guest] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id, body: "do it" }).returning();
+    expect(await named(await begin([], first, { snapshot: { wakeCommentId: guest!.id } }))).toBeNull();
+    expect(await named(await begin(["alice"], undefined, { snapshot: { wakeCommentIds: [guest!.id] } }))).toBeNull();
     // A retry of a run that failed before its people were recorded, and a run an operator started on another's message.
     const [unrecorded] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id, issueId: issue.id, status: "failed", responsibleUserId: "bob" }).returning();
     expect(await named(await begin([], unrecorded!.id, { retry: true }))).toBeNull();

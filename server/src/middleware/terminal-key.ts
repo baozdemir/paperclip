@@ -37,16 +37,16 @@ export function directSessionOf(userId: string) {
   );
 }
 
-/** A terminal asks about its session every second: a yes is remembered for a minute, a no never. */
+/** A terminal asks about its session every second: a yes is remembered for a minute, for reading only; a no never. */
 const OWNED_MS = 60_000;
 const owned = new WeakMap<Db, Map<string, { companyId: string; until: number }>>();
 
-export async function ownsDirectSession(db: Db, actor: Request["actor"], issueId: string): Promise<boolean> {
+export async function ownsDirectSession(db: Db, { actor, method }: Pick<Request, "actor" | "method">, issueId: string): Promise<boolean> {
   if (actor.type !== "board" || !actor.userId || !isUuidLike(issueId)) return false;
   const known = owned.get(db) ?? new Map<string, { companyId: string; until: number }>();
   owned.set(db, known);
   const key = `${actor.userId}\n${issueId}`, now = Date.now(), hit = known.get(key);
-  if (hit && hit.until > now) return actor.companyIds?.includes(hit.companyId) === true;
+  if (method === "GET" && hit && hit.until > now) return actor.companyIds?.includes(hit.companyId) === true;
   const [row] = await db
     .select({ companyId: chatConversations.companyId })
     .from(chatConversations)
@@ -61,20 +61,20 @@ export async function ownsDirectSession(db: Db, actor: Request["actor"], issueId
 
 type Check = (db: Db, req: Request, match: RegExpMatchArray) => boolean | Promise<boolean>;
 const ID = "([0-9a-fA-F-]{36})";
-const ownSession: Check = (db, req, match) => ownsDirectSession(db, req.actor, match[1]!);
+const ownSession: Check = (db, req, match) => ownsDirectSession(db, req, match[1]!);
 
 const ownRun: Check = async (db, req, match) => {
   const [run] = await db
     .select({ issueId: heartbeatRuns.issueId, context: heartbeatRuns.contextSnapshot })
     .from(heartbeatRuns).where(eq(heartbeatRuns.id, match[1]!)).limit(1);
   const issueId = run?.issueId ?? run?.context?.issueId;
-  return typeof issueId === "string" && ownsDirectSession(db, req.actor, issueId);
+  return typeof issueId === "string" && ownsDirectSession(db, req, issueId);
 };
 
 const ownAttachment: Check = async (db, req, match) => {
   const [file] = await db.select({ issueId: issueAttachments.issueId }).from(issueAttachments)
     .where(eq(issueAttachments.id, match[1]!)).limit(1);
-  return Boolean(file?.issueId) && ownsDirectSession(db, req.actor, file!.issueId!);
+  return Boolean(file?.issueId) && ownsDirectSession(db, req, file!.issueId!);
 };
 
 /** Only text, a repeat guard and "stop what you are doing" pass: no author, status or attribution fields. */

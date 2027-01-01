@@ -186,6 +186,11 @@ describeEmbeddedPostgres("terminal sessions", () => {
       const own = method === "get" ? await ctx.as(mine).get(path) : await ctx.as(mine).post(path, { body: "hello" });
       expect([path, own.status]).not.toEqual([path, 403]);
     }
+    // Without the account link nothing can be written any more, at once.
+    const mineLink = and(eq(chatIdentityLinks.endpointId, ctx.bot.id), eq(chatIdentityLinks.paperclipUserId, "owner-user"));
+    await db.update(chatIdentityLinks).set({ status: "revoked" }).where(mineLink);
+    expect((await ctx.as(mine).post(`/api/issues/${session.issueId}/comments`, { body: "hello" })).status).toBe(403);
+    await db.update(chatIdentityLinks).set({ status: "linked" }).where(mineLink);
     // The remembered yes is this person's alone, and a member who left is out at once.
     expect((await ctx.as(theirs).get(`/api/terminal-sessions/${session.issueId}/feed`)).status).toBe(403);
     expect((await ctx.as(theirs).get(ctx.sessionsPath)).body.sessions).toEqual([]);
