@@ -1,5 +1,5 @@
 import { readTaskRetryIntent, readTaskRetryBoardMessageOrigin } from "./task-retry.js";
-import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, ne, sql } from "drizzle-orm";
 import {
   agentWakeupRequests,
   heartbeatRuns,
@@ -388,6 +388,35 @@ export async function initializeRunIdentity(
     }
     return current;
   });
+}
+
+/**
+ * Everyone whose request a run works on, or null when that cannot be told. A run that begins with messages serves their
+ * writers; its dispatch context only repeats who wrote before them in the task. A retry, an answered card or a run without a
+ * message goes on with the work of the run its dispatch context points to, so that one's people count too.
+ */
+export async function runRequesters(db: Db, companyId: string, runId: string): Promise<Set<string> | null> {
+  const people = new Set<string>(), walked = new Set<string>();
+  for (let current = runId; ;) {
+    if (walked.has(current) || walked.size >= 50) return null;
+    walked.add(current);
+    const [run] = await db.select({ retryOfRunId: heartbeatRuns.retryOfRunId, snapshot: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
+      .where(and(eq(heartbeatRuns.id, current), eq(heartbeatRuns.companyId, companyId)));
+    const contexts = await db.select().from(runIdentityContexts)
+      .where(and(eq(runIdentityContexts.runId, current), eq(runIdentityContexts.companyId, companyId), ne(runIdentityContexts.status, "rejected")));
+    const dispatch = contexts.find((context) => context.correlationId === "dispatch");
+    if (!run || !dispatch) return null;
+    for (const context of contexts) if (context !== dispatch && context.responsibleUserId) people.add(context.responsibleUserId);
+    const goesOn = run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId || run.snapshot?.interactionId
+      || !contexts.some((context) => context.messageId && context.cause !== "steering");
+    if (!goesOn) return people;
+    if (dispatch.responsibleUserId) people.add(dispatch.responsibleUserId);
+    if (!dispatch.parentContextId || people.size > 1) return people;
+    const [earlier] = await db.select({ runId: runIdentityContexts.runId }).from(runIdentityContexts)
+      .where(and(eq(runIdentityContexts.id, dispatch.parentContextId), eq(runIdentityContexts.companyId, companyId)));
+    if (!earlier) return null;
+    current = earlier.runId;
+  }
 }
 
 /** Caller holds the task and run row locks, in that order. Reserve before delivery so acquisitions cannot guess. */

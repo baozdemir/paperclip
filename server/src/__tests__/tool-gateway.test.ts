@@ -26,7 +26,7 @@ import {
   connectionGrants,
   createDb,
   heartbeatRuns,
-  runIdentityContexts,
+  issueComments,
   issueThreadInteractions,
   issues,
   principalPermissionGrants,
@@ -70,7 +70,7 @@ import {
 import { createToolGatewayService, ToolGatewayHttpError } from "../services/tool-gateway.js";
 import { resolveConnectionGrantSecret } from "../services/connection-credentials.js";
 import { secretService } from "../services/secrets.js";
-import { initializeRunIdentity } from "../services/run-identity.js";
+import { initializeRunIdentity, acceptSteeredIdentity, reserveSteeredIdentity } from "../services/run-identity.js";
 import * as cogneeBridge from "../services/cognee-connection.js";
 import { createKvDemoHttpServer, type KvDemoHttpServer } from "../../../packages/kv-demo-mcp-server/src/http.js";
 import {
@@ -3862,13 +3862,23 @@ rl.on("line", (line) => {
     await callAs(null, "company_default");
     expect(seen).toEqual(["alice", "bob", null]);
 
-    // Two people's messages in one run: the last one does not answer for the first. Nor does a retry without a message of
-    // its own, while a new message in the same thread is its writer's.
-    const context = async (runId: string, revision: number, responsibleUserId: string, messageId: string | null, parentContextId: string | null) => {
-      const [row] = await db.insert(runIdentityContexts).values({ companyId: company.id, runId, revision, responsibleUserId, messageId, parentContextId, cause: "instruction",
-        correlationId: randomUUID(), status: "accepted", acceptedAt: new Date() }).returning();
-      await db.update(heartbeatRuns).set({ responsibleUserId, activeIdentityContextId: row!.id }).where(eq(heartbeatRuns.id, runId));
-      return row!.id;
+    // Who wrote what, recorded the way the heartbeat does it.
+    const { issue } = await createIssueAndRun(db, company.id, agent.id);
+    const begin = async (writers: string[], before?: string, as: { retry?: boolean; snapshot?: Record<string, unknown> } = {}) => {
+      const messages = writers.length ? await db.insert(issueComments).values(writers.map((authorUserId) => ({ companyId: company.id, issueId: issue.id, body: "please", authorUserId }))).returning() : [];
+      const [run] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id, issueId: issue.id, status: "running", responsibleUserId: writers.at(-1) ?? null,
+        retryOfRunId: as.retry ? before : null, contextSnapshot: { issueId: issue.id, ...as.snapshot } }).returning();
+      const [parent] = before ? await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, before)) : [];
+      const current = await initializeRunIdentity(db, { companyId: company.id, runId: run!.id, issueId: issue.id, responsibleUserId: writers.at(-1) ?? null,
+        messageIds: messages.map((message) => message.id), parentContextId: as.retry ? null : parent?.activeIdentityContextId, parentRunId: as.retry ? before : null, cause: "test" });
+      await db.update(heartbeatRuns).set({ responsibleUserId: current.responsibleUserId }).where(eq(heartbeatRuns.id, run!.id));
+      return run!.id;
+    };
+    const steer = async (runId: string, authorUserId: string) => {
+      const [message] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id, body: "and this", authorUserId }).returning();
+      const pending = (await reserveSteeredIdentity(db, { companyId: company.id, runId, issueId: issue.id, messageId: message!.id }))!;
+      await db.transaction((tx) => acceptSteeredIdentity(tx, pending));
+      await db.update(heartbeatRuns).set({ responsibleUserId: authorUserId }).where(eq(heartbeatRuns.id, runId));
     };
     const named = async (runId: string) => {
       const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId });
@@ -3876,16 +3886,25 @@ rl.on("line", (line) => {
       await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: { key: randomUUID() } })).resolves.toMatchObject({ status: "completed" });
       return seen.at(-1);
     };
-    const nextRun = async () => (await createIssueAndRun(db, company.id, agent.id)).run.id;
-    const both = await nextRun(), retry = await nextRun(), fresh = await nextRun(), alone = await nextRun(), aloneRetry = await nextRun();
-    const last = await context(both, 2, "bob", randomUUID(), await context(both, 1, "alice", randomUUID(), null));
+    // One after the other in one thread: each run is its writer's.
+    const first = await begin(["alice"]), second = await begin(["bob"], first);
+    expect(await named(first)).toBe("alice");
+    expect(await named(second)).toBe("bob");
+    expect(await named(await begin([], second, { retry: true }))).toBe("bob");
+    // Two in one run: the last does not answer for the first; neither does a retry, nor its steering, nor an answered card.
+    const both = await begin(["alice", "bob"]), retry = await begin([], both, { retry: true });
     expect(await named(both)).toBeNull();
-    await context(retry, 1, "bob", null, last);
     expect(await named(retry)).toBeNull();
-    await context(fresh, 1, "alice", randomUUID(), last);
-    expect(await named(fresh)).toBe("alice");
-    await context(aloneRetry, 1, "bob", null, await context(alone, 1, "bob", randomUUID(), last));
-    expect(await named(aloneRetry)).toBe("bob");
+    await steer(retry, "bob");
+    expect(await named(retry)).toBeNull();
+    expect(await named(await begin(["bob"], both, { snapshot: { interactionId: randomUUID() } }))).toBeNull();
+    await steer(second, "alice");
+    expect(await named(second)).toBeNull();
+    // A new message starts anew; a chain that cannot be followed to its end names nobody.
+    expect(await named(await begin(["alice"], both))).toBe("alice");
+    let last = first;
+    for (let n = 0; n < 50; n++) last = await begin([], last);
+    expect(await named(last)).toBeNull();
   });
 
   it("keeps managed credentials authoritative even when legacy override flags are set", async () => {

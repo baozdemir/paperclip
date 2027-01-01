@@ -72,7 +72,7 @@ import { githubGuestBotConnectionForSession, githubBotToolsForSession } from "./
 import { githubChatReviewService, type StopSupersededGitHubReviewRun } from "./chat-github-reviews.js";
 import { runIdentityContexts } from "@paperclipai/db";
 import { executeSpekoVoiceTool, spekoToolsForSession } from "./voice/speko-agent-tools.js";
-import { captureRunIdentity } from "./run-identity.js";
+import { runRequesters, captureRunIdentity } from "./run-identity.js";
 import { emitAggregatorAppRequestsFromToolCall, emitConnectionInvoked } from "./connector-telemetry.js";
 import { resolveManagedGitHubIdentitySelection } from "./git-credentials.js";
 import { extractRemoteMcpPending } from "./remote-mcp-pending.js";
@@ -1087,25 +1087,6 @@ function safeClientMetadata(
 
 function rateLimitWindowStart(current: number, windowMs: number) {
   return new Date(Math.floor(current / windowMs) * windowMs);
-}
-
-/** Everyone whose messages a run works on. A run without a message of its own (a retry, a repair, an answered card) goes on
- * with what the run before it was asked, so that one's people count too. */
-export async function runRequesters(db: Db, companyId: string, runId: string): Promise<Set<string>> {
-  const people = new Set<string>();
-  for (let run: string | undefined = runId, depth = 0; run && depth < 10; depth++) {
-    const contexts: Array<{ id: string; person: string | null; messageId: string | null; parent: string | null }> = await db
-      .select({ id: runIdentityContexts.id, person: runIdentityContexts.responsibleUserId, messageId: runIdentityContexts.messageId, parent: runIdentityContexts.parentContextId })
-      .from(runIdentityContexts)
-      .where(and(eq(runIdentityContexts.companyId, companyId), eq(runIdentityContexts.runId, run)));
-    for (const { person } of contexts) if (person) people.add(person);
-    if (people.size > 1 || contexts.some((context) => context.messageId)) break;
-    const own = new Set(contexts.map((context) => context.id)), before = contexts.find((context) => context.parent && !own.has(context.parent))?.parent;
-    const [earlier]: Array<{ runId: string }> = before ? await db.select({ runId: runIdentityContexts.runId }).from(runIdentityContexts)
-      .where(and(eq(runIdentityContexts.companyId, companyId), eq(runIdentityContexts.id, before))) : [];
-    run = earlier?.runId;
-  }
-  return people;
 }
 
 function gatewaySessionFromRow(
@@ -2860,7 +2841,7 @@ export function createToolGatewayService(
     }, { readScope: "identity" });
     return {
       ...session,
-      soleRequester: (await runRequesters(db, session.companyId, session.runId)).size === 1,
+      soleRequester: (await runRequesters(db, session.companyId, session.runId))?.size === 1,
       identityContextId: captured.context?.id,
       responsibleUserId:
         captured.context?.cause === "company_default"
