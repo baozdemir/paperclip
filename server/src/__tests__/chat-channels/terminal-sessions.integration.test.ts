@@ -186,8 +186,12 @@ describeEmbeddedPostgres("terminal sessions", () => {
       const own = method === "get" ? await ctx.as(mine).get(path) : await ctx.as(mine).post(path, { body: "hello" });
       expect([path, own.status]).not.toEqual([path, 403]);
     }
+    // The remembered yes is this person's alone, and a member who left is out at once.
+    expect((await ctx.as(theirs).get(`/api/terminal-sessions/${session.issueId}/feed`)).status).toBe(403);
     expect((await ctx.as(theirs).get(ctx.sessionsPath)).body.sessions).toEqual([]);
     expect((await ctx.as(theirs).get(`${ctx.sessionsPath}/starts/${session.clientRequestId}`)).status).toBe(404);
+    await db.update(companyMemberships).set({ status: "archived" }).where(and(eq(companyMemberships.companyId, ctx.companyId), eq(companyMemberships.principalId, "owner-user")));
+    expect((await ctx.as(mine).get(`/api/terminal-sessions/${session.issueId}/feed`)).status).toBe(403);
   }, 60_000);
 
   it("does not hand an unlinked guest's direct messages to the bot's sponsor", async () => {

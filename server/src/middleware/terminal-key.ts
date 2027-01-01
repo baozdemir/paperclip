@@ -37,14 +37,26 @@ export function directSessionOf(userId: string) {
   );
 }
 
+/** A terminal asks about its session every second: a yes is remembered for a minute, a no never. */
+const OWNED_MS = 60_000;
+const owned = new WeakMap<Db, Map<string, { companyId: string; until: number }>>();
+
 export async function ownsDirectSession(db: Db, actor: Request["actor"], issueId: string): Promise<boolean> {
   if (actor.type !== "board" || !actor.userId || !isUuidLike(issueId)) return false;
+  const known = owned.get(db) ?? new Map<string, { companyId: string; until: number }>();
+  owned.set(db, known);
+  const key = `${actor.userId}\n${issueId}`, now = Date.now(), hit = known.get(key);
+  if (hit && hit.until > now) return actor.companyIds?.includes(hit.companyId) === true;
   const [row] = await db
     .select({ companyId: chatConversations.companyId })
     .from(chatConversations)
     .where(and(eq(chatConversations.issueId, issueId), directSessionOf(actor.userId)))
     .limit(1);
-  return Boolean(row && actor.companyIds?.includes(row.companyId));
+  known.delete(key);
+  if (!row) return false;
+  for (const [old, entry] of known) if (entry.until <= now || known.size >= 2000) known.delete(old);
+  known.set(key, { companyId: row.companyId, until: now + OWNED_MS });
+  return actor.companyIds?.includes(row.companyId) === true;
 }
 
 type Check = (db: Db, req: Request, match: RegExpMatchArray) => boolean | Promise<boolean>;
