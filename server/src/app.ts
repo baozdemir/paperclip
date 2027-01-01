@@ -83,6 +83,8 @@ import { httpLogger, errorHandler } from "./middleware/index.js";
 import { skillAccessRequestContext } from "./services/skill-access.js";
 import { actorMiddleware } from "./middleware/auth.js";
 import { boardMutationGuard } from "./middleware/board-mutation-guard.js";
+import { terminalKeyGuard } from "./middleware/terminal-key.js";
+import { terminalSessionRoutes } from "./routes/terminal-sessions.js";
 import {
   privateHostnameGuard,
   resolvePrivateHostnameAllowSet,
@@ -723,6 +725,7 @@ export async function createApp(
       resolveSession: opts.resolveSession,
     }),
   );
+  app.use(terminalKeyGuard(db));
   // After the actor middleware on purpose: a valid Cloud control assertion
   // REPLACES whatever actor the request otherwise resolved to, and only on
   // the one endpoint it authorizes (see the middleware for the contract).
@@ -990,6 +993,7 @@ export async function createApp(
       service: chatChannels,
     }),
   );
+  api.use(terminalSessionRoutes(db, { botToken: chatChannels.slackBotToken }));
   const trustedLocalStdioRuntimeHost =
     process.env.PAPERCLIP_TRUSTED_MCP_RUNTIME_HOST ??
     process.env.PAPERCLIP_TOOL_RUNTIME_TRUSTED_HOST ??

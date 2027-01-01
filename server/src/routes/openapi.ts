@@ -7726,6 +7726,46 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
+  path: "/api/companies/{companyId}/terminal-sessions",
+  tags: ["chat"],
+  summary: "List your direct chat sessions and the agents that take one",
+  request: { params: z.object({ companyId: z.string().uuid() }), query: z.object({ limit: z.coerce.number().int().min(1).max(200).optional() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/terminal-sessions",
+  tags: ["chat"],
+  summary: "Start a session with an agent in your direct messages with its Slack bot",
+  description: "Queues the start; read it with the same clientRequestId. A repeated request starts nothing new.",
+  request: {
+    params: z.object({ companyId: z.string().uuid() }),
+    body: jsonBody(z.object({ agent: z.string(), text: z.string(), starter: z.string().optional(), clientRequestId: z.string().uuid() })),
+  },
+  responses: { 202: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/terminal-sessions/starts/{clientRequestId}",
+  tags: ["chat"],
+  summary: "Read whether a session you started has its task yet",
+  request: { params: z.object({ companyId: z.string().uuid(), clientRequestId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/terminal-sessions/{issueId}/feed",
+  tags: ["chat"],
+  summary: "Read the messages, runs and open questions of your own direct session",
+  request: { params: z.object({ issueId: z.string().uuid() }), query: z.object({ after: z.string().datetime().optional() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
   path: "/api/companies/{companyId}/recent-tasks/me",
   tags: ["sidebar"],
   summary: "List your sidebar Recents for a company, newest first",

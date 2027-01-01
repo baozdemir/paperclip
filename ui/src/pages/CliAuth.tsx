@@ -154,7 +154,9 @@ export function CliAuthPage() {
       <Card className="block p-6">
         <h1 className="text-xl font-semibold">Approve Paperclip CLI access</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          A CLI client is requesting full user access to the organizations you can access on this instance. Approve only if you started this request in your own terminal.
+          {challenge.requestedAccess === "terminal"
+            ? "A terminal app is asking to use your own chat sessions with the agents. It cannot open anything else or approve an agent's actions. Approve only if you started this request in your own terminal."
+            : "A CLI client is requesting full user access to the organizations you can access on this instance. Approve only if you started this request in your own terminal."}
         </p>
 
         <div className="mt-5 space-y-3 text-sm">
@@ -169,7 +171,7 @@ export function CliAuthPage() {
           <div>
             <div className="text-muted-foreground">Requested access</div>
             <div className="text-foreground">
-              {challenge.requestedAccess === "instance_admin_required" ? "Instance admin" : "User access"}
+              {challenge.requestedAccess === "instance_admin_required" ? "Instance admin" : challenge.requestedAccess === "terminal" ? "Your own chat sessions" : "User access"}
             </div>
           </div>
           {challenge.requestedCompanyName && (

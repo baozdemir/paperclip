@@ -77,7 +77,7 @@ type CliAuthChallengeStatus = {
   status: "pending" | "approved" | "cancelled" | "expired";
   command: string;
   clientName: string | null;
-  requestedAccess: "board" | "instance_admin_required";
+  requestedAccess: "board" | "instance_admin_required" | "terminal";
   requestedCompanyId: string | null;
   requestedCompanyName: string | null;
   approvedAt: string | null;

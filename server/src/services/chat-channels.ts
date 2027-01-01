@@ -984,6 +984,13 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
   const { latestSlackDmControlThreadId, finalizeSlackTaskStartFailure, admitConfirmedSlackTaskStart, processSlackTaskStart, processPendingSlackTaskStarts } = createSlackTaskStart(db, { endpointRecord, runtimeGeneration, credentialFingerprint, invalidateRuntime, runtimeFor, processMessage, runtimeContextForRecord, redactError, withCredentialMutationLease, sponsorAllowsGuest, nonDirectDestinationAllowed, runtimeCallbackEndpoint, lockCurrentPrincipalAuthorization, get slackTaskAdmissionClaimBarrier() { return options.slackTaskAdmissionClaimBarrier; }, maxErrorText: MAX_ERROR_TEXT });
   const { resolveSlackTaskStart } = createSlackTaskStartResolution(db, { endpointRecord, withCredentialMutationLease, runtimeFor, runtimeContextForRecord, runtimeCallbackEndpoint, lockCurrentPrincipalAuthorization, sponsorAllowsGuest, nonDirectDestinationAllowed, finalizeSlackTaskStartFailure, admitConfirmedSlackTaskStart, get deferWebhookProcessing() { return options.deferWebhookProcessing; } });
   const { processPendingSlackBoardMessages } = createSlackBoardMessages(db, { endpointRecord, resolveCredentials, fetchImpl, get heartbeat() { return options.heartbeat; } });
+  /** For our own Slack calls about an endpoint (services/terminal-sessions.ts). */
+  async function slackBotToken(endpointId: string): Promise<string> {
+    const record = await endpointRecord(endpointId);
+    const { botToken } = record?.endpoint.provider === "slack" ? await resolveCredentials(record.endpoint, db, ["botToken"]) : {};
+    if (!botToken) throw notFound("Slack bot credential is unavailable");
+    return botToken;
+  }
   const { handleSlackSlashCommand } = createSlackCommands(db, {
     runtime, runtimeFor, handleSdkMessage, stageProviderEffect, scheduleProviderEffect, ensurePrincipal,
     runtimeCallbackEndpoint, getPublicBaseUrl, canonicalProviderResourceId, nonDirectDestinationAllowed,
@@ -3944,6 +3951,7 @@ return {
     hasPendingTelegramSubscriptionDiscovery,
     processPendingSlackBoardMessages,
     processPendingSlackTaskStarts,
+    slackBotToken,
     processPendingVerificationMessages: slackRegistration.processPendingVerificationMessages,
     nextVerificationMessageAt: slackRegistration.nextVerificationMessageAt,
     nextChatActionAt: (kind: ScheduledChatAction) => nextChatActionAt(db, kind),

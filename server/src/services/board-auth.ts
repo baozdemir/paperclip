@@ -16,6 +16,7 @@ import {
   AGENT_ROLES,
   deriveAgentUrlKey,
   type AgentRole,
+  type BoardCliAuthAccessLevel,
   type ClientScopes,
 } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
@@ -23,6 +24,7 @@ import { logActivity, publishActivity, type ActivityPublication } from "./activi
 import { createHeadlessAgentInTransaction } from "./agent-lifecycle.js";
 import { authorizationService } from "./authorization.js";
 import { logger } from "../middleware/logger.js";
+import { TERMINAL_KEY_ACTION } from "../middleware/terminal-key.js";
 
 export const BOARD_API_KEY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const CLI_AUTH_CHALLENGE_TTL_MS = 10 * 60 * 1000;
@@ -328,7 +330,7 @@ export function boardAuthService(db: Db) {
   async function createCliAuthChallenge(input: {
     command: string;
     clientName?: string | null;
-    requestedAccess: "board" | "instance_admin_required";
+    requestedAccess: BoardCliAuthAccessLevel;
     requestedCompanyId?: string | null;
     challengeKind?: "board" | "agent_key";
     agentName?: string | null;
@@ -412,7 +414,7 @@ export function boardAuthService(db: Db) {
       status,
       command: challenge.command,
       clientName: challenge.clientName ?? null,
-      requestedAccess: challenge.requestedAccess as "board" | "instance_admin_required",
+      requestedAccess: challenge.requestedAccess as BoardCliAuthAccessLevel,
       challengeKind: (challenge.challengeKind ?? "board") as "board" | "agent_key",
       requestedAgentName: challenge.requestedAgentName ?? null,
       requestedAgentRole: challenge.requestedAgentRole ?? null,
@@ -640,6 +642,7 @@ export function boardAuthService(db: Db) {
             name: challenge.pendingKeyName,
             keyHash: challenge.pendingKeyHash,
             expiresAt: boardApiKeyExpiresAt(),
+            ...(challenge.requestedAccess === "terminal" ? { scopes: { actions: [TERMINAL_KEY_ACTION] } } : {}),
           })
           .returning()
           .then((rows) => rows[0]);

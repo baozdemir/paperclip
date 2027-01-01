@@ -66,6 +66,8 @@ export type ClaimJoinRequestApiKey = z.infer<typeof claimJoinRequestApiKeySchema
 export const boardCliAuthAccessLevelSchema = z.enum([
   "board",
   "instance_admin_required",
+  // Only the person's own direct chat sessions (server/src/middleware/terminal-key.ts).
+  "terminal",
 ]);
 
 export type BoardCliAuthAccessLevel = z.infer<typeof boardCliAuthAccessLevelSchema>;
