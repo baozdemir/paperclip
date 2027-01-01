@@ -3907,8 +3907,9 @@ rl.on("line", (line) => {
       expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBe(expected);
       // Nobody knows whose work it goes on with; and an agent's answer is no person's word.
       expect(await named(await begin(["alice"], undefined, { snapshot: { interactionId: card!.id } }))).toBeNull();
-      for (const [status, whose] of [["answered", null], ["cancelled", "alice"]] as const) {
-        await db.update(issueThreadInteractions).set({ status, resolvedByUserId: null, resolvedByAgentId: agent.id }).where(eq(issueThreadInteractions.id, card!.id));
+      // A question it took back counts for the people of the run that did so.
+      for (const [status, resolvedByRunId, whose] of [["answered", first, null], ["cancelled", first, "alice"], ["cancelled", second, null], ["cancelled", null, null]] as const) {
+        await db.update(issueThreadInteractions).set({ status, resolvedByUserId: null, resolvedByAgentId: agent.id, resolvedByRunId }).where(eq(issueThreadInteractions.id, card!.id));
         expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBe(whose);
       }
     }

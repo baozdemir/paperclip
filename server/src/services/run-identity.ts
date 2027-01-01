@@ -395,7 +395,7 @@ export async function initializeRunIdentity(
  * writers; its dispatch context only repeats who wrote before them in the task. A retry, an answered card or a run without a
  * message goes on with the work of the run its dispatch context points to, so that one's people count too.
  */
-export async function runRequesters(db: Db, companyId: string, runId: string): Promise<Set<string> | null> {
+export async function runRequesters(db: Db, companyId: string, runId: string, depth = 0): Promise<Set<string> | null> {
   const people = new Set<string>(), walked = new Set<string>();
   for (let current = runId; ;) {
     if (walked.has(current) || walked.size >= 50) return null;
@@ -426,11 +426,18 @@ export async function runRequesters(db: Db, companyId: string, runId: string): P
     }
     const retry = Boolean(run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId), card = run.snapshot?.interactionId;
     if (typeof card === "string") {
-      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId, agent: issueThreadInteractions.resolvedByAgentId, status: issueThreadInteractions.status }).from(issueThreadInteractions)
+      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId, agent: issueThreadInteractions.resolvedByAgentId,
+        status: issueThreadInteractions.status, runId: issueThreadInteractions.resolvedByRunId }).from(issueThreadInteractions)
         .where(and(eq(issueThreadInteractions.id, card), eq(issueThreadInteractions.companyId, companyId)));
-      // An agent's answer is no person's word; a question it took back, or that expired, has no answer at all.
-      if (!interaction || (interaction.agent && !["cancelled", "expired"].includes(interaction.status))) return null;
+      if (!interaction) return null;
       if (interaction.person) people.add(interaction.person);
+      // An agent's answer is no person's word. A question it took back counts for the people of the run that did so; one
+      // that expired has no answer at all.
+      if (interaction.agent && interaction.status !== "expired") {
+        const withdrew = interaction.status === "cancelled" && interaction.runId && depth < 5 ? await runRequesters(db, companyId, interaction.runId, depth + 1) : null;
+        if (!withdrew) return null;
+        for (const person of withdrew) people.add(person);
+      }
     }
     if (!retry && !card && contexts.some((context) => context.messageId && context.cause !== "steering")) return people;
     if (dispatch.responsibleUserId) people.add(dispatch.responsibleUserId);
