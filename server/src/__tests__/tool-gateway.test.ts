@@ -27,6 +27,7 @@ import {
   createDb,
   heartbeatRuns,
   issueComments,
+  runIdentityContexts,
   issueThreadInteractions,
   issues,
   principalPermissionGrants,
@@ -3900,6 +3901,20 @@ rl.on("line", (line) => {
     expect(await named(await begin(["bob"], both, { snapshot: { interactionId: randomUUID() } }))).toBeNull();
     await steer(second, "alice");
     expect(await named(second)).toBeNull();
+    // Somebody else's answer on a card is their word too; the same person's is not a second one.
+    for (const [resolvedByUserId, expected] of [["bob", null], ["alice", "alice"]] as const) {
+      const [card] = await db.insert(issueThreadInteractions).values({ companyId: company.id, issueId: issue.id, kind: "ask_user_questions", status: "answered", resolvedByUserId, payload: {} as never }).returning();
+      expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBe(expected);
+    }
+    // A retry of a run that failed before its people were recorded, and a run an operator started on another's message.
+    const [unrecorded] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id, issueId: issue.id, status: "failed", responsibleUserId: "bob" }).returning();
+    expect(await named(await begin([], unrecorded!.id, { retry: true }))).toBeNull();
+    for (const [operator, expected] of [["bob", null], ["alice", "alice"]] as const) {
+      const operated = await begin(["alice"]);
+      await db.update(runIdentityContexts).set({ cause: "manual_user_wake", responsibleUserId: operator }).where(eq(runIdentityContexts.runId, operated));
+      await db.update(heartbeatRuns).set({ responsibleUserId: operator }).where(eq(heartbeatRuns.id, operated));
+      expect(await named(operated)).toBe(expected);
+    }
     // A new message starts anew; a chain that cannot be followed to its end names nobody.
     expect(await named(await begin(["alice"], both))).toBe("alice");
     let last = first;

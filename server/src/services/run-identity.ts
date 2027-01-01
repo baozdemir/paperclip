@@ -406,12 +406,28 @@ export async function runRequesters(db: Db, companyId: string, runId: string): P
       .where(and(eq(runIdentityContexts.runId, current), eq(runIdentityContexts.companyId, companyId), ne(runIdentityContexts.status, "rejected")));
     const dispatch = contexts.find((context) => context.correlationId === "dispatch");
     if (!run || !dispatch) return null;
-    for (const context of contexts) if (context !== dispatch && context.responsibleUserId) people.add(context.responsibleUserId);
-    const goesOn = run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId || run.snapshot?.interactionId
-      || !contexts.some((context) => context.messageId && context.cause !== "steering");
-    if (!goesOn) return people;
+    const messages = contexts.flatMap((context) => (context !== dispatch && context.messageId ? [context.messageId] : []));
+    const authors = new Map(!messages.length ? [] : (await db.select({ id: issueComments.id, person: issueComments.authorUserId }).from(issueComments)
+      .where(and(inArray(issueComments.id, messages), eq(issueComments.companyId, companyId)))).map((comment) => [comment.id, comment.person] as const));
+    for (const context of contexts) {
+      if (context === dispatch) continue;
+      // An operator who starts a run on other people's messages stands in every context in their place: the writer counts too.
+      const author = authors.get(context.messageId ?? "");
+      if (!context.responsibleUserId || (context.cause === dispatch.cause && !author)) return null;
+      people.add(context.responsibleUserId);
+      if (author) people.add(author);
+    }
+    const retry = Boolean(run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId), card = run.snapshot?.interactionId;
+    if (typeof card === "string") {
+      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId }).from(issueThreadInteractions)
+        .where(and(eq(issueThreadInteractions.id, card), eq(issueThreadInteractions.companyId, companyId)));
+      if (!interaction) return null;
+      if (interaction.person) people.add(interaction.person); // nobody answers an expired one
+    }
+    if (!retry && !card && contexts.some((context) => context.messageId && context.cause !== "steering")) return people;
     if (dispatch.responsibleUserId) people.add(dispatch.responsibleUserId);
-    if (!dispatch.parentContextId || people.size > 1) return people;
+    if (people.size > 1) return people;
+    if (!dispatch.parentContextId) return retry ? null : people;
     const [earlier] = await db.select({ runId: runIdentityContexts.runId }).from(runIdentityContexts)
       .where(and(eq(runIdentityContexts.id, dispatch.parentContextId), eq(runIdentityContexts.companyId, companyId)));
     if (!earlier) return null;
