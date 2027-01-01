@@ -1,10 +1,11 @@
 import type { Request, RequestHandler } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   chatConversations,
+  chatDeliveries,
+  chatIdentityLinks,
   heartbeatRuns,
   issueAttachments,
-  issues,
   issueThreadInteractions,
   toolActionRequests,
   type Db,
@@ -24,18 +25,24 @@ export function isTerminalKey(actor: Request["actor"]): boolean {
     && Boolean(actor.keyScopes?.actions?.some((action) => action.trim() === TERMINAL_KEY_ACTION));
 }
 
-/** A direct session belongs to the person whose message opened its task: a DM has one person in it. */
+/** A DM has one person in it: whoever wrote there, as their confirmed account link says. The task's creator is not proof,
+ * because a bot's sponsor stands in for a guest without a link. */
+export function directSessionOf(userId: string) {
+  return and(
+    eq(chatConversations.isDirectMessage, true),
+    sql`exists (select 1 from ${chatDeliveries} join ${chatIdentityLinks} on ${chatIdentityLinks.endpointId} = ${chatDeliveries.endpointId}
+      and ${chatIdentityLinks.principalId} = ${chatDeliveries.principalId}
+      where ${chatDeliveries.conversationId} = ${chatConversations.id} and ${chatDeliveries.endpointId} = ${chatConversations.endpointId}
+      and ${chatIdentityLinks.paperclipUserId} = ${userId} and ${chatIdentityLinks.status} = 'linked' and ${chatIdentityLinks.revokedAt} is null)`,
+  );
+}
+
 export async function ownsDirectSession(db: Db, actor: Request["actor"], issueId: string): Promise<boolean> {
   if (actor.type !== "board" || !actor.userId || !isUuidLike(issueId)) return false;
   const [row] = await db
-    .select({ companyId: issues.companyId })
+    .select({ companyId: chatConversations.companyId })
     .from(chatConversations)
-    .innerJoin(issues, and(eq(issues.id, chatConversations.issueId), eq(issues.companyId, chatConversations.companyId)))
-    .where(and(
-      eq(chatConversations.issueId, issueId),
-      eq(chatConversations.isDirectMessage, true),
-      eq(issues.createdByUserId, actor.userId),
-    ))
+    .where(and(eq(chatConversations.issueId, issueId), directSessionOf(actor.userId)))
     .limit(1);
   return Boolean(row && actor.companyIds?.includes(row.companyId));
 }

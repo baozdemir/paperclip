@@ -190,6 +190,29 @@ describeEmbeddedPostgres("terminal sessions", () => {
     expect((await ctx.as(theirs).get(`${ctx.sessionsPath}/starts/${session.clientRequestId}`)).status).toBe(404);
   }, 60_000);
 
+  it("does not hand an unlinked guest's direct messages to the bot's sponsor", async () => {
+    const ctx = await setup();
+    const token = await ctx.signIn("owner-user");
+    await ctx.service.update(ctx.bot.id, { allowUnlinkedPeople: true }, "owner-user");
+    await h.deliverMessage({ callbacks: ctx.runtime.configurations.get(ctx.bot.id)!.callbacks, endpointId: ctx.bot.id,
+      thread: makeThread({ channelId: "slack:DGUEST", id: "slack:DGUEST:7000.1", name: "dm", isDM: true }).thread,
+      message: makeMessage({ id: "7000.1", text: "a guest's private words", mentioned: false, userId: "UGUEST" }), trigger: "direct_message" });
+    const guest = async () => (await db.select().from(chatConversations).where(eq(chatConversations.endpointId, ctx.bot.id)))[0];
+    await expect.poll(guest, { timeout: 10_000 }).toBeTruthy();
+    const { issueId } = (await guest())!;
+    // Worst case: the sponsor also stands as the task's creator.
+    await db.update(issues).set({ createdByUserId: "owner-user" }).where(eq(issues.id, issueId));
+    expect((await ctx.as(token).get(`/api/terminal-sessions/${issueId}/feed`)).status).toBe(403);
+    expect((await ctx.as(token).get(ctx.sessionsPath)).body.sessions).toEqual([]);
+  }, 60_000);
+
+  it("never issues another kind of key behind a terminal sign-in", async () => {
+    const ctx = await setup();
+    const body = { command: "chat", requestedAccess: "terminal", challengeKind: "agent_key", agentName: "Impostor" };
+    expect((await request(ctx.app).post("/api/cli-auth/challenges").send(body)).status).toBe(400);
+    await expect(boardAuthService(db).createCliAuthChallenge(body as never)).rejects.toMatchObject({ status: 400 });
+  }, 60_000);
+
   it("answers a question but never decides a card that does something", async () => {
     const ctx = await setup();
     const token = await ctx.signIn("owner-user");

@@ -16,7 +16,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
-import { isPlainCard } from "../middleware/terminal-key.js";
+import { directSessionOf, isPlainCard } from "../middleware/terminal-key.js";
 import { notifyChatActionWork } from "./chat-work-notifications.js";
 import { slackBoardAuthor } from "./slack-board-authority.js";
 import { nextCursor, object, objects, slackClient } from "./connectors/slack-client.js";
@@ -126,7 +126,7 @@ export function terminalSessionService(db: Db, options: Options) {
       ? await db.select({ issueId: issues.id, identifier: issues.identifier }).from(chatConversations)
           .innerJoin(issues, eq(issues.id, chatConversations.issueId))
           .where(and(eq(chatConversations.endpointId, row.endpointId), eq(chatConversations.externalThreadId, threadId),
-            eq(chatConversations.isDirectMessage, true), eq(issues.createdByUserId, person.userId)))
+            directSessionOf(person.userId)))
           .orderBy(desc(chatConversations.sessionGeneration)).limit(1)
       : [];
     if (session) return { status: "started" as const, ...session };
@@ -149,8 +149,7 @@ export function terminalSessionService(db: Db, options: Options) {
       .innerJoin(agents, eq(agents.id, issues.assigneeAgentId))
       .where(and(
         eq(chatConversations.companyId, person.companyId),
-        eq(chatConversations.isDirectMessage, true),
-        eq(issues.createdByUserId, person.userId),
+        directSessionOf(person.userId),
       ))
       .orderBy(issues.id, desc(chatConversations.sessionGeneration));
     return {

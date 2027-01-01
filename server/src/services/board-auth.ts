@@ -341,6 +341,10 @@ export function boardAuthService(db: Db) {
     if (challengeKind === "agent_key" && !requestedAgentName) {
       throw badRequest("agentName is required when challengeKind is 'agent_key'");
     }
+    // The approval page describes a terminal sign-in by its access level: it must never stand for an agent key.
+    if (challengeKind === "agent_key" && input.requestedAccess === "terminal") {
+      throw badRequest("A terminal sign-in cannot create an agent key");
+    }
     const requestedAgentRole =
       challengeKind === "agent_key" ? input.agentRole?.trim() || "general" : null;
 
