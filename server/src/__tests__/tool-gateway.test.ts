@@ -3914,6 +3914,10 @@ rl.on("line", (line) => {
     const [guest] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id, body: "do it" }).returning();
     expect(await named(await begin([], first, { snapshot: { wakeCommentId: guest!.id } }))).toBeNull();
     expect(await named(await begin(["alice"], undefined, { snapshot: { wakeCommentIds: [guest!.id] } }))).toBeNull();
+    // A message that joined a waiting retry leaves no context either: its writer counts.
+    const [joined, same] = await db.insert(issueComments).values(["bob", "alice"].map((authorUserId) => ({ companyId: company.id, issueId: issue.id, body: "and that", authorUserId }))).returning();
+    for (const [comment, expected] of [[joined, null], [guest, null], [same, "alice"], [{ id: "not-an-id" }, null]] as const)
+      expect(await named(await begin([], first, { retry: true, snapshot: { wakeCommentIds: [comment!.id] } }))).toBe(expected);
     // A retry of a run that failed before its people were recorded, and a run an operator started on another's message.
     const [unrecorded] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id, issueId: issue.id, status: "failed", responsibleUserId: "bob" }).returning();
     expect(await named(await begin([], unrecorded!.id, { retry: true }))).toBeNull();

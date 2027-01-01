@@ -406,21 +406,25 @@ export async function runRequesters(db: Db, companyId: string, runId: string): P
       .where(and(eq(runIdentityContexts.runId, current), eq(runIdentityContexts.companyId, companyId), ne(runIdentityContexts.status, "rejected")));
     const dispatch = contexts.find((context) => context.correlationId === "dispatch");
     if (!run || !dispatch) return null;
-    const messages = contexts.flatMap((context) => (context !== dispatch && context.messageId ? [context.messageId] : []));
-    const authors = new Map(!messages.length ? [] : (await db.select({ id: issueComments.id, person: issueComments.authorUserId }).from(issueComments)
-      .where(and(inArray(issueComments.id, messages), eq(issueComments.companyId, companyId)))).map((comment) => [comment.id, comment.person] as const));
+    // Every message that reached the run, recorded as a context or not: one without an account leaves none, nor does one that
+    // joined a waiting retry.
+    const wake = run.snapshot?.wakeCommentIds, steered = contexts.filter((context) => context.correlationId.startsWith("interaction:")).map((context) => context.messageId);
+    const messages = [...new Set([...contexts.map((context) => context.messageId), ...queuedCommentIdsFromRunContext(run.snapshot), ...(Array.isArray(wake) ? wake : []), run.snapshot?.wakeCommentId]
+      .filter((id): id is string => typeof id === "string" && !steered.includes(id)))];
+    if (![...messages, ...(typeof run.snapshot?.interactionId === "string" ? [run.snapshot.interactionId] : [])].every((id) => isUuidLike(id))) return null;
+    const written = messages.length ? await db.select({ person: issueComments.authorUserId }).from(issueComments)
+      .where(and(inArray(issueComments.id, messages), eq(issueComments.companyId, companyId))) : [];
+    if (written.length !== messages.length) return null;
+    for (const { person } of written) {
+      if (!person) return null;
+      people.add(person);
+    }
     for (const context of contexts) {
       if (context === dispatch) continue;
-      // An operator who starts a run on other people's messages stands in every context in their place: the writer counts too.
-      const author = authors.get(context.messageId ?? "");
-      if (!context.responsibleUserId || (context.cause === dispatch.cause && !author)) return null;
+      if (!context.responsibleUserId) return null;
       people.add(context.responsibleUserId);
-      if (author) people.add(author);
     }
     const retry = Boolean(run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId), card = run.snapshot?.interactionId;
-    // A message of somebody without an account leaves no context; the run serves it all the same. (A retry repeats the ids.)
-    const wake = run.snapshot?.wakeCommentIds, delivered = [...queuedCommentIdsFromRunContext(run.snapshot), ...(Array.isArray(wake) ? wake : []), run.snapshot?.wakeCommentId].filter(Boolean);
-    if (!retry && delivered.some((id) => !messages.includes(id as string))) return null;
     if (typeof card === "string") {
       const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId, agent: issueThreadInteractions.resolvedByAgentId }).from(issueThreadInteractions)
         .where(and(eq(issueThreadInteractions.id, card), eq(issueThreadInteractions.companyId, companyId)));
