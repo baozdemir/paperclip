@@ -4,7 +4,7 @@ import express from "express";
 import request from "supertest";
 import { and, eq } from "drizzle-orm";
 import { beforeAll, expect, it, onTestFinished } from "vitest";
-import { authUsers, boardApiKeys, chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companyMemberships,
+import { agents, authUsers, boardApiKeys, chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companyMemberships,
   heartbeatRuns, issueComments, issueThreadInteractions, issues } from "@paperclipai/db";
 import { actorMiddleware } from "../../middleware/auth.js";
 import { errorHandler } from "../../middleware/index.js";
@@ -14,6 +14,8 @@ import { issueRoutes } from "../../routes/issues.js";
 import { buildOpenApiSpec } from "../../routes/openapi.js";
 import { terminalSessionRoutes } from "../../routes/terminal-sessions.js";
 import { boardAuthService } from "../../services/board-auth.js";
+import { heartbeatService } from "../../services/heartbeat.js";
+import { runRequesters } from "../../services/run-identity.js";
 import { instanceSettingsService } from "../../services/instance-settings.js";
 import { type TestDb, describeEmbeddedPostgres, FakeChatSdkRuntime, fakeSlackFetch, makeMessage, makeThread } from "./providers.js";
 import { createChatChannelHarness } from "./harness.js";
@@ -24,7 +26,7 @@ describeEmbeddedPostgres("terminal sessions", () => {
   beforeAll(() => { db = h.db; });
 
   /** One agent with a Slack bot, two linked people, and the real key, guard and routes in front. */
-  async function setup(options: { directMessages?: boolean; knownChannels?: Record<string, string> } = {}) {
+  async function setup(options: { directMessages?: boolean; knownChannels?: Record<string, string>; runs?: boolean } = {}) {
     await instanceSettingsService(db).updateExperimental({ enableChatConnectors: true });
     const fixture = await h.seedCompany();
     const slack = fakeSlackFetch();
@@ -43,7 +45,11 @@ describeEmbeddedPostgres("terminal sessions", () => {
     globalThis.fetch = fetchFake;
     onTestFinished(() => { globalThis.fetch = originalFetch; });
     const runtime = new FakeChatSdkRuntime();
-    const { service } = h.createService(runtime, fetchFake);
+    // With `runs` the real run engine takes the messages, and a command that does nothing stands in for the agent.
+    const heartbeat = heartbeatService(db);
+    if (options.runs) onTestFinished(() => heartbeat.drainActiveRunExecutions());
+    if (options.runs) await db.update(agents).set({ adapterType: "process", adapterConfig: { command: "true" }, runtimeConfig: {} }).where(eq(agents.id, fixture.assignedAgentId));
+    const { service } = h.createService(runtime, fetchFake, options.runs ? { wakeup: (agentId, opts) => heartbeat.wakeup(agentId, opts) } : {});
     onTestFinished(() => service.shutdown());
     const bot = await service.create(fixture.companyId, { provider: "slack", assignedAgentId: fixture.assignedAgentId }, "owner-user");
     await service.update(bot.id, { allowUnlinkedPeople: false, requireAtMention: true, allowDirectMessages: options.directMessages ?? true }, "owner-user");
@@ -257,5 +263,41 @@ describeEmbeddedPostgres("terminal sessions", () => {
     const closedToken = await closed.signIn("owner-user");
     expect((await closed.as(closedToken).post(closed.sessionsPath, { agent: closed.assignedAgentId, text: "Hello", clientRequestId: randomUUID() })).status).toBe(404);
     expect(await db.select().from(issues).where(eq(issues.companyId, closed.companyId))).toEqual([]);
+  }, 60_000);
+
+  it("knows who is behind every run of a session", async () => {
+    const ctx = await setup({ runs: true });
+    const token = await ctx.signIn("owner-user");
+    const { issueId } = await ctx.startSession(token);
+    const runs = async () => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, ctx.companyId)).orderBy(heartbeatRuns.createdAt);
+    const until = async (done: (all: Awaited<ReturnType<typeof runs>>) => boolean) => {
+      for (let n = 0; n < 400; n++) {
+        const all = await runs();
+        if (done(all)) return all;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(`runs: ${JSON.stringify((await runs()).map((run) => [run.status, run.contextSnapshot?.wakeReason, run.error]))}`);
+    };
+    const write = async (body: object) => {
+      const sent = await ctx.as(token).post(`/api/issues/${issueId}/comments`, { clientRequestId: randomUUID(), ...body });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    };
+    await until((all) => all.length === 1 && Boolean(all[0]!.finishedAt));
+    await write({ body: "And the other one" });
+    await until((all) => all.length === 2 && Boolean(all[1]!.finishedAt));
+    // A run that is at work, and a message that stops it.
+    await db.update(agents).set({ adapterConfig: { command: "sleep", args: ["30"] } }).where(eq(agents.id, ctx.assignedAgentId));
+    await write({ body: "Now the long one" });
+    await until((all) => all.length === 3 && all[2]!.status === "running" && Boolean(all[2]!.activeIdentityContextId));
+    await db.update(agents).set({ adapterConfig: { command: "true" } }).where(eq(agents.id, ctx.assignedAgentId));
+    await write({ body: "Stop, this first", interrupt: true });
+    await until((all) => all.length === 4 && all.every((run) => run.finishedAt));
+    const [card] = await db.insert(issueThreadInteractions).values({ companyId: ctx.companyId, issueId, kind: "ask_user_questions", status: "pending", continuationPolicy: "wake_assignee",
+      payload: { version: 1, questions: [{ id: "q1", prompt: "Which branch?", selectionMode: "single", options: [{ id: "a", label: "main" }, { id: "b", label: "beta" }] }] } as never,
+      createdByAgentId: ctx.assignedAgentId, sourceRunId: (await runs()).at(-1)!.id, title: "Branch" }).returning();
+    expect((await ctx.as(token).post(`/api/issues/${issueId}/interactions/${card!.id}/respond`, { answers: [{ questionId: "q1", optionIds: ["b"] }] })).status).toBe(200);
+    const all = await until((every) => every.length === 5 && every.every((run) => run.finishedAt));
+    const named = await Promise.all(all.map(async (run) => [...(await runRequesters(db, ctx.companyId, run.id)) ?? ["nobody"]]));
+    expect(named).toEqual(all.map(() => ["owner-user"]));
   }, 60_000);
 });

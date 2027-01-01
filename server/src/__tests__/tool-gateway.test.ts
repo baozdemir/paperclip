@@ -3907,8 +3907,10 @@ rl.on("line", (line) => {
       expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBe(expected);
       // Nobody knows whose work it goes on with; and an agent's answer is no person's word.
       expect(await named(await begin(["alice"], undefined, { snapshot: { interactionId: card!.id } }))).toBeNull();
-      await db.update(issueThreadInteractions).set({ resolvedByUserId: null, resolvedByAgentId: agent.id }).where(eq(issueThreadInteractions.id, card!.id));
-      expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBeNull();
+      for (const [status, whose] of [["answered", null], ["cancelled", "alice"]] as const) {
+        await db.update(issueThreadInteractions).set({ status, resolvedByUserId: null, resolvedByAgentId: agent.id }).where(eq(issueThreadInteractions.id, card!.id));
+        expect(await named(await begin([], first, { snapshot: { interactionId: card!.id } }))).toBe(whose);
+      }
     }
     // A message of somebody without an account leaves no context: it is not the last member's request.
     const [guest] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id, body: "do it" }).returning();

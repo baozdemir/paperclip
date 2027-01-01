@@ -426,10 +426,11 @@ export async function runRequesters(db: Db, companyId: string, runId: string): P
     }
     const retry = Boolean(run.retryOfRunId || run.snapshot?.retryOfRunId || run.snapshot?.taskRetryRequestId), card = run.snapshot?.interactionId;
     if (typeof card === "string") {
-      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId, agent: issueThreadInteractions.resolvedByAgentId }).from(issueThreadInteractions)
+      const [interaction] = await db.select({ person: issueThreadInteractions.resolvedByUserId, agent: issueThreadInteractions.resolvedByAgentId, status: issueThreadInteractions.status }).from(issueThreadInteractions)
         .where(and(eq(issueThreadInteractions.id, card), eq(issueThreadInteractions.companyId, companyId)));
-      if (!interaction || interaction.agent) return null;
-      if (interaction.person) people.add(interaction.person); // nobody answers an expired one
+      // An agent's answer is no person's word; a question it took back, or that expired, has no answer at all.
+      if (!interaction || (interaction.agent && !["cancelled", "expired"].includes(interaction.status))) return null;
+      if (interaction.person) people.add(interaction.person);
     }
     if (!retry && !card && contexts.some((context) => context.messageId && context.cause !== "steering")) return people;
     if (dispatch.responsibleUserId) people.add(dispatch.responsibleUserId);
