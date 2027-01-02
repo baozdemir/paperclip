@@ -117,6 +117,7 @@ const ROUTES: Array<[method: string, path: RegExp, check?: Check]> = [
   ["POST", new RegExp(`^/api/companies/${ID}/terminal-sessions$`)],
   ["GET", new RegExp(`^/api/companies/${ID}/terminal-sessions/starts/${ID}$`)],
   ["GET", new RegExp(`^/api/terminal-sessions/${ID}/feed$`), ownSession],
+  ["POST", new RegExp(`^/api/terminal-sessions/${ID}/close$`), ownSession],
   ["POST", new RegExp(`^/api/issues/${ID}/comments$`), ownMessage],
   ["POST", new RegExp(`^/api/issues/${ID}/interactions/${ID}/respond$`), answerable(["ask_user_questions"])],
   ["POST", new RegExp(`^/api/issues/${ID}/interactions/${ID}/(?:accept|reject)$`), answerable(["request_confirmation"])],

@@ -28,7 +28,8 @@ export function terminalSessionRoutes(db: Db, options: Parameters<typeof termina
   /** The agent's own run, by its run token; the service checks that it is at work on this talk. */
   function run(req: Request) {
     const { actor } = req;
-    if (actor.type !== "agent" || !actor.agentId || !actor.companyId || !actor.runId) throw forbidden("Only the run that holds the talk");
+    // The signed token of the run itself: an agent's API key can name any run in a header.
+    if (actor.type !== "agent" || actor.source !== "agent_jwt" || (actor.keyScope && actor.keyScope.kind !== "standard") || !actor.agentId || !actor.companyId || !actor.runId) throw forbidden("Only the run that holds the talk");
     return { companyId: actor.companyId, agentId: actor.agentId, runId: actor.runId };
   }
 
@@ -63,7 +64,14 @@ export function terminalSessionRoutes(db: Db, options: Parameters<typeof termina
   router.post("/terminal-sessions/:issueId/next", validate(nextSchema), async (req, res) => {
     const gone = new AbortController();
     res.on("close", () => gone.abort());
-    res.json({ message: await talk.next(run(req), req.params.issueId as string, req.body.waitMs, gone.signal) });
+    res.json(await talk.next(run(req), req.params.issueId as string, req.body.waitMs, gone.signal));
+  });
+
+  router.post("/terminal-sessions/:issueId/close", async (req, res) => {
+    assertBoard(req);
+    if (!(await ownsDirectSession(db, req, req.params.issueId as string))) throw notFound("Session not found");
+    talk.close(req.params.issueId as string);
+    res.status(204).end();
   });
 
   router.post("/terminal-sessions/:issueId/answers", validate(answerSchema), async (req, res) => {

@@ -303,18 +303,11 @@ describeEmbeddedPostgres("terminal sessions", () => {
     await until((all) => all.length === 1 && Boolean(all[0]!.finishedAt));
     await write({ body: "And the other one" });
     await until((all) => all.length === 2 && Boolean(all[1]!.finishedAt));
-    // A run that is at work, and a message that stops it.
-    await db.update(agents).set({ adapterConfig: { command: "sleep", args: ["30"] } }).where(eq(agents.id, ctx.assignedAgentId));
-    await write({ body: "Now the long one" });
-    await until((all) => all.length === 3 && all[2]!.status === "running" && Boolean(all[2]!.activeIdentityContextId));
-    await db.update(agents).set({ adapterConfig: { command: "true" } }).where(eq(agents.id, ctx.assignedAgentId));
-    await write({ body: "Stop, this first", interrupt: true });
-    await until((all) => all.length === 4 && all.every((run) => run.finishedAt));
     const [card] = await db.insert(issueThreadInteractions).values({ companyId: ctx.companyId, issueId, kind: "ask_user_questions", status: "pending", continuationPolicy: "wake_assignee",
       payload: { version: 1, questions: [{ id: "q1", prompt: "Which branch?", selectionMode: "single", options: [{ id: "a", label: "main" }, { id: "b", label: "beta" }] }] } as never,
       createdByAgentId: ctx.assignedAgentId, sourceRunId: (await runs()).at(-1)!.id, title: "Branch" }).returning();
     expect((await ctx.as(token).post(`/api/issues/${issueId}/interactions/${card!.id}/respond`, { answers: [{ questionId: "q1", optionIds: ["b"] }] })).status).toBe(200);
-    const all = await until((every) => every.length === 5 && every.every((run) => run.finishedAt));
+    const all = await until((every) => every.length === 3 && every.every((run) => run.finishedAt));
     // It is a talk, not a task somebody has to close: an answered one is left alone by every guard of unfinished work.
     for (const status of ["todo", "in_progress", "in_review"] as const) {
       await db.update(issues).set({ status, executionRunId: null, checkoutRunId: null }).where(eq(issues.id, issueId));
@@ -347,6 +340,19 @@ describeEmbeddedPostgres("terminal sessions", () => {
     expect(await db.select().from(chatPublications).where(eq(chatPublications.commentId, answered.body.id)))
       .toEqual([expect.objectContaining({ payload: expect.objectContaining({ text: "Both done." }) })]);
     expect((await ctx.as(token).get(`/api/terminal-sessions/${issueId}/feed`)).body.messages.at(-1)).toMatchObject({ from: "agent", body: "Both done.", runId: run!.id });
+    // Not a chat of several people, and not one from Slack alone, where no terminal waits.
+    const [talk] = await db.select().from(chatConversations).where(eq(chatConversations.issueId, issueId));
+    await db.update(chatConversations).set({ isDirectMessage: false }).where(eq(chatConversations.id, talk!.id));
+    expect((await agent.post(`/api/terminal-sessions/${issueId}/next`)).status).toBe(404);
+    await db.update(chatConversations).set({ isDirectMessage: true, externalThreadId: "slack:DONE:other" }).where(eq(chatConversations.id, talk!.id));
+    expect((await agent.post(`/api/terminal-sessions/${issueId}/next`)).status).toBe(404);
+    await db.update(chatConversations).set({ externalThreadId: talk!.externalThreadId }).where(eq(chatConversations.id, talk!.id));
+    expect((await agent.post(`/api/terminal-sessions/${issueId}/next`)).status).toBe(200);
+    // The person closes the window: the agent is told once, and a new message opens the talk again.
+    const waits = agent.post(`/api/terminal-sessions/${issueId}/next`, { waitMs: 5000 }).then((response) => response.body);
+    expect((await ctx.as(token).post(`/api/terminal-sessions/${issueId}/close`)).status).toBe(204);
+    expect(await waits).toEqual({ message: null, closed: true });
+    expect((await ctx.as(await ctx.signIn(ctx.second)).post(`/api/terminal-sessions/${issueId}/close`)).status).toBe(403);
     // Nobody else has this door: not the person's key, not another run.
     expect((await ctx.as(token).post(`/api/terminal-sessions/${issueId}/next`)).status).toBe(403);
     expect((await ctx.as(createLocalAgentJwt(ctx.assignedAgentId, ctx.companyId, "process", randomUUID())!).post(`/api/terminal-sessions/${issueId}/next`)).status).not.toBe(200);

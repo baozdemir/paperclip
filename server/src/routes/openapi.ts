@@ -7775,6 +7775,15 @@ registry.registerPath({
 
 registry.registerPath({
   method: "post",
+  path: "/api/terminal-sessions/{issueId}/close",
+  tags: ["chat"],
+  summary: "Tell the running agent of your own direct session that your window is closed",
+  request: { params: z.object({ issueId: z.string().uuid() }) },
+  responses: { 204: r.noContent, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
   path: "/api/terminal-sessions/{issueId}/answers",
   tags: ["chat"],
   summary: "Save and send one answer of a direct session while its run goes on (run token only)",
