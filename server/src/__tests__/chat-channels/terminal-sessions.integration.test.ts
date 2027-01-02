@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import express from "express";
 import request from "supertest";
 import { and, eq } from "drizzle-orm";
-import { beforeAll, expect, it, onTestFinished } from "vitest";
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { agents, agentWakeupRequests, authUsers, boardApiKeys, chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companyMemberships,
   heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues } from "@paperclipai/db";
+import { createLocalAgentJwt } from "../../agent-auth-jwt.js";
 import { actorMiddleware } from "../../middleware/auth.js";
 import { errorHandler } from "../../middleware/index.js";
 import { terminalKeyGuard } from "../../middleware/terminal-key.js";
@@ -325,4 +326,36 @@ describeEmbeddedPostgres("terminal sessions", () => {
     const named = await Promise.all(all.map(async (run) => [...(await runRequesters(db, ctx.companyId, run.id)) ?? ["nobody"]]));
     expect(named).toEqual(all.map(() => ["owner-user"]));
   }, 60_000);
+
+  it("lets the running agent take the next messages and answer each, in one run", async () => {
+    vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "talk-test-secret");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const ctx = await setup({ runs: true });
+    await db.update(agents).set({ adapterConfig: { command: "sleep", args: ["6"] } }).where(eq(agents.id, ctx.assignedAgentId));
+    const token = await ctx.signIn("owner-user");
+    const { issueId } = await ctx.startSession(token);
+    const runs = async () => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, ctx.companyId)).orderBy(heartbeatRuns.createdAt);
+    await expect.poll(async () => (await runs()).map((run) => [run.status, Boolean(run.activeIdentityContextId)]), { timeout: 15_000 }).toEqual([["running", true]]);
+    const [run] = await runs();
+    const agent = ctx.as(createLocalAgentJwt(ctx.assignedAgentId, ctx.companyId, "process", run!.id)!);
+    const next = async (waitMs = 0) => (await agent.post(`/api/terminal-sessions/${issueId}/next`, { waitMs })).body.message?.text ?? null;
+    expect(await next()).toBeNull(); // the message it began with is not new
+    for (const body of ["second", "third"]) expect((await ctx.as(token).post(`/api/issues/${issueId}/comments`, { body, clientRequestId: randomUUID() })).status).toBe(201);
+    expect([await next(3000), await next(3000), await next()]).toEqual(["second", "third", null]);
+    const answered = await agent.post(`/api/terminal-sessions/${issueId}/answers`, { text: "Both done." });
+    expect(answered.status, JSON.stringify(answered.body)).toBe(201);
+    expect(await db.select().from(chatPublications).where(eq(chatPublications.commentId, answered.body.id)))
+      .toEqual([expect.objectContaining({ payload: expect.objectContaining({ text: "Both done." }) })]);
+    expect((await ctx.as(token).get(`/api/terminal-sessions/${issueId}/feed`)).body.messages.at(-1)).toMatchObject({ from: "agent", body: "Both done.", runId: run!.id });
+    // Nobody else has this door: not the person's key, not another run.
+    expect((await ctx.as(token).post(`/api/terminal-sessions/${issueId}/next`)).status).toBe(403);
+    expect((await ctx.as(createLocalAgentJwt(ctx.assignedAgentId, ctx.companyId, "process", randomUUID())!).post(`/api/terminal-sessions/${issueId}/next`)).status).not.toBe(200);
+    expect([...(await runRequesters(db, ctx.companyId, run!.id))!]).toEqual(["owner-user"]);
+    // The end of the run finds nothing left to do.
+    await expect.poll(async () => (await runs()).map((row) => row.status), { timeout: 20_000 }).toEqual(["succeeded"]);
+    await heartbeatService(db).drainActiveRunExecutions();
+    expect(await runs()).toHaveLength(1);
+    expect((await agent.post(`/api/terminal-sessions/${issueId}/next`)).status).not.toBe(200);
+  }, 60_000);
+
 });

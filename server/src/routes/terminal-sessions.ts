@@ -5,6 +5,7 @@ import { forbidden, notFound } from "../errors.js";
 import { ownsDirectSession } from "../middleware/terminal-key.js";
 import { validate } from "../middleware/validate.js";
 import { terminalSessionService } from "../services/terminal-sessions.js";
+import { terminalTalkService } from "../services/terminal-talk.js";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 
 const startSchema = z.object({
@@ -14,12 +15,22 @@ const startSchema = z.object({
   clientRequestId: z.string().uuid(),
 });
 const listSchema = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
+const nextSchema = z.object({ waitMs: z.number().int().min(0).max(25_000).default(0) });
+const answerSchema = z.object({ text: z.string().trim().min(1).max(40_000) });
 const feedSchema = z.object({ after: z.coerce.date().optional() });
 
 /** Chat sessions from a terminal app (see middleware/terminal-key.ts for the key it uses). */
 export function terminalSessionRoutes(db: Db, options: Parameters<typeof terminalSessionService>[1]) {
   const router = Router();
   const sessions = terminalSessionService(db, options);
+  const talk = terminalTalkService(db);
+
+  /** The agent's own run, by its run token; the service checks that it is at work on this talk. */
+  function run(req: Request) {
+    const { actor } = req;
+    if (actor.type !== "agent" || !actor.agentId || !actor.companyId || !actor.runId) throw forbidden("Only the run that holds the talk");
+    return { companyId: actor.companyId, agentId: actor.agentId, runId: actor.runId };
+  }
 
   function person(req: Request) {
     assertBoard(req);
@@ -47,6 +58,16 @@ export function terminalSessionRoutes(db: Db, options: Parameters<typeof termina
     if (!(await ownsDirectSession(db, req, issueId))) throw notFound("Session not found");
     res.set("Cache-Control", "no-store");
     res.json(await sessions.feed(issueId, feedSchema.parse(req.query).after ?? null));
+  });
+
+  router.post("/terminal-sessions/:issueId/next", validate(nextSchema), async (req, res) => {
+    const gone = new AbortController();
+    res.on("close", () => gone.abort());
+    res.json({ message: await talk.next(run(req), req.params.issueId as string, req.body.waitMs, gone.signal) });
+  });
+
+  router.post("/terminal-sessions/:issueId/answers", validate(answerSchema), async (req, res) => {
+    res.status(201).json(await talk.answer(run(req), req.params.issueId as string, req.body.text));
   });
 
   return router;

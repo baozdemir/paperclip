@@ -7765,6 +7765,24 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/terminal-sessions/{issueId}/next",
+  tags: ["chat"],
+  summary: "Take the person's next message into the running run of a direct session (run token only)",
+  request: { params: z.object({ issueId: z.string().uuid() }), body: jsonBody(z.object({ waitMs: z.number().int().min(0).max(25000).optional() })) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/terminal-sessions/{issueId}/answers",
+  tags: ["chat"],
+  summary: "Save and send one answer of a direct session while its run goes on (run token only)",
+  request: { params: z.object({ issueId: z.string().uuid() }), body: jsonBody(z.object({ text: z.string().min(1).max(40000) })) },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/companies/{companyId}/recent-tasks/me",
   tags: ["sidebar"],
