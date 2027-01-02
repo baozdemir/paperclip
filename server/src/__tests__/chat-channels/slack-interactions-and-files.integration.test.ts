@@ -425,7 +425,9 @@ describeEmbeddedPostgres("chat channels: slack interactions and files", () => {
     expect(await resolvedAuthority).toMatchObject({ value: { slackUserId: "UTOOLS" } });
     const assignments = await resolveConnectorAssignments(db, binding);
     expect(assignments.map(a => a.key)).toEqual(["slack"]);
-    expect(assignments[0].resources[0].metadata?.channelId).toBe("CTOOLS");
+    // Exactly who, where: this text is part of the saved session's identity, so anything else in it that changes by itself
+    // makes the agent forget the conversation.
+    expect(assignments[0].resources[0].metadata).toEqual({ workspaceId: "T-PAPERCLIP", channelId: "CTOOLS", requesterId: "UTOOLS" });
     const skillConfig = await applyConnectorSkills({}, [], assignments);
     const runnerDelivery = await prepareConnectorSkillDelivery(skillConfig, "paperclip_runner");
     expect(runnerDelivery.instructions).toContain('"channelId": "CTOOLS"');

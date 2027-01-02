@@ -102,7 +102,6 @@ async function slackAssignedEndpoint(
           "",
         ),
         requesterId: authority.slackUserId,
-        authorizationRevision: authority.revision,
       },
     },
   ];
