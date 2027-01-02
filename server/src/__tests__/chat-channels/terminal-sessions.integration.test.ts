@@ -5,7 +5,7 @@ import request from "supertest";
 import { and, eq } from "drizzle-orm";
 import { beforeAll, expect, it, onTestFinished } from "vitest";
 import { agents, agentWakeupRequests, authUsers, boardApiKeys, chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companyMemberships,
-  heartbeatRuns, issueComments, issueThreadInteractions, issues } from "@paperclipai/db";
+  heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues } from "@paperclipai/db";
 import { actorMiddleware } from "../../middleware/auth.js";
 import { errorHandler } from "../../middleware/index.js";
 import { terminalKeyGuard } from "../../middleware/terminal-key.js";
@@ -16,6 +16,7 @@ import { terminalSessionRoutes } from "../../routes/terminal-sessions.js";
 import { boardAuthService } from "../../services/board-auth.js";
 import { heartbeatService } from "../../services/heartbeat.js";
 import { runRequesters } from "../../services/run-identity.js";
+import { externalConversationStateSql } from "../../services/slack-conversation-state.js";
 import { instanceSettingsService } from "../../services/instance-settings.js";
 import { type TestDb, describeEmbeddedPostgres, FakeChatSdkRuntime, fakeSlackFetch, makeMessage, makeThread } from "./providers.js";
 import { createChatChannelHarness } from "./harness.js";
@@ -230,6 +231,7 @@ describeEmbeddedPostgres("terminal sessions", () => {
     await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.companyId, ctx.companyId));
     await db.update(issues).set({ status: "in_review", executionRunId: null }).where(eq(issues.id, issueId));
     await db.update(chatConversations).set({ state: "waiting" }).where(eq(chatConversations.issueId, issueId));
+    await expect.poll(async () => (await db.select({ state: externalConversationStateSql() }).from(issues).where(eq(issues.id, issueId)))[0]!.state).toBe("waiting");
     expect((await ctx.as(token).post(`/api/issues/${issueId}/comments`, { body: "And now this", clientRequestId: randomUUID() })).status).toBe(201);
     // Left in review, the end of the next run would call its waiting lost and wake the agent once more.
     expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0]!.status).not.toBe("in_review");
@@ -312,6 +314,14 @@ describeEmbeddedPostgres("terminal sessions", () => {
       createdByAgentId: ctx.assignedAgentId, sourceRunId: (await runs()).at(-1)!.id, title: "Branch" }).returning();
     expect((await ctx.as(token).post(`/api/issues/${issueId}/interactions/${card!.id}/respond`, { answers: [{ questionId: "q1", optionIds: ["b"] }] })).status).toBe(200);
     const all = await until((every) => every.length === 5 && every.every((run) => run.finishedAt));
+    // It is a talk, not a task somebody has to close: an answered one is left alone by every guard of unfinished work.
+    for (const status of ["todo", "in_progress", "in_review"] as const) {
+      await db.update(issues).set({ status, executionRunId: null, checkoutRunId: null }).where(eq(issues.id, issueId));
+      await heartbeatService(db).reconcileStrandedAssignedIssues();
+      await heartbeatService(db).drainActiveRunExecutions();
+    }
+    expect((await runs()).map((run) => run.contextSnapshot?.wakeReason)).toEqual(all.map((run) => run.contextSnapshot?.wakeReason));
+    expect(await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.sourceIssueId, issueId), eq(issueRecoveryActions.kind, "deliberate_wait_without_target")))).toEqual([]);
     const named = await Promise.all(all.map(async (run) => [...(await runRequesters(db, ctx.companyId, run.id)) ?? ["nobody"]]));
     expect(named).toEqual(all.map(() => ["owner-user"]));
   }, 60_000);

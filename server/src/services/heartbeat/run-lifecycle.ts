@@ -1645,7 +1645,7 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
     const issueId = readNonEmptyString(context.issueId);
     if (!issueId) return;
     const waitingContext = await getIssueExecutionContext(run.companyId, issueId);
-    if (isWaitingConversation(waitingContext) || waitingContext?.externalConversationState === "waiting") return;
+    if (waitingContext?.isDirectTalk || isWaitingConversation(waitingContext) || waitingContext?.externalConversationState === "waiting") return;
 
     const [issue, agent] = await Promise.all([
       db
@@ -1849,7 +1849,7 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
       readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId);
     if (!issueId) return;
     const waitingContext = await getIssueExecutionContext(run.companyId, issueId);
-    if (isWaitingConversation(waitingContext) || waitingContext?.externalConversationState === "waiting") return;
+    if (waitingContext?.isDirectTalk || isWaitingConversation(waitingContext) || waitingContext?.externalConversationState === "waiting") return;
     if (
       readNonEmptyString(context.goalControlRequestId) ||
       context.resumeSessionGoalHeartbeat === true
@@ -2168,7 +2168,7 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
       readNonEmptyString(contextSnapshot.taskId);
     if (!issueId) return;
     const waitingContext = await getIssueExecutionContext(run.companyId, issueId);
-    if (isWaitingConversation(waitingContext) || waitingContext?.externalConversationState === "waiting") return;
+    if (waitingContext?.isDirectTalk || isWaitingConversation(waitingContext) || waitingContext?.externalConversationState === "waiting") return;
 
     const issue = await db
       .select({

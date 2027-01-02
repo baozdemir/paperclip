@@ -93,6 +93,13 @@ export function externalConversationStateSql() {
   ) end`;
 }
 
+/** One person talking with an agent in direct messages (a terminal session too). It is a talk, not work somebody has to
+ * close: once an answer is given nothing is missing, so no guard of unfinished work may wake the agent or speak in it. */
+export function isDirectTalkSql() {
+  return sql<boolean>`exists (select 1 from chat_conversations direct where direct.company_id = "issues"."company_id"
+    and direct.issue_id = "issues"."id" and direct.is_direct_message)`;
+}
+
 export function nonIdleSlackIssueCondition() {
   const scalarNotWaitingDisjunction = sql.join(
     SLACK_WAITING_SCALAR_PRECONDITIONS.map((entry) => entry.whenNotWaiting),

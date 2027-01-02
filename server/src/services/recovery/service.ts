@@ -43,7 +43,7 @@ import { hasCommittedNativeConversationTurnWait, hasCommittedNativeResponseWakeW
 import { listExternalReviewWaits } from "../native-runtime/external-review-wait.js";
 import { isNativeWorkspaceExportRepairCause } from "@paperclipai/shared";
 import { pendingExternalConversationSettlement, settleSlackConversation } from "../slack-conversation-lifecycle.js";
-import { externalConversationStateSql } from "../slack-conversation-state.js";
+import { externalConversationStateSql, isDirectTalkSql } from "../slack-conversation-state.js";
 import { isIssueReviewPathRecoveryRun } from "./review-path-recovery.js";
 import { escalateExhaustedIssueReviewPathRecovery } from "./review-path-recovery-escalation.js";
 import { executionRetryAccounting, INTERRUPTED_PREPARATION_RETRY_REASON } from "../execution-recovery-attempt.js";
@@ -4254,14 +4254,14 @@ export function recoveryService(
     options: { historicalAttemptCount?: number; legacyEpisode?: LegacyDispositionEpisode } = {},
   ): Promise<"queued" | "escalated" | "covered" | "skipped"> {
     const current = await db
-      .select()
+      .select({ ...getTableColumns(issues), isDirectTalk: isDirectTalkSql() })
       .from(issues)
       .where(
         and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)),
       )
       .limit(1)
       .then((rows) => rows[0] ?? null);
-    if (!current || current.status === "done" || current.status === "cancelled")
+    if (!current || current.isDirectTalk || current.status === "done" || current.status === "cancelled")
       return "skipped";
 
     const episode = options.legacyEpisode ?? (
@@ -5079,9 +5079,17 @@ export function recoveryService(
         } else {
           await settleSlackConversation(db, issue.companyId, issue.id);
         }
-        const [current] = await db.select({ externalConversationState: externalConversationStateSql() })
+        const [current] = await db.select({ externalConversationState: externalConversationStateSql(), isDirectTalk: isDirectTalkSql() })
           .from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
         if (current?.externalConversationState === "waiting") { result.skipped += 1; continue; }
+        // A run that broke off, or a message no run has seen, is still taken up; an answered or stopped talk left nothing.
+        if (current?.isDirectTalk) {
+          const last = await getLatestIssueRun(issue.companyId, issue.id);
+          const [unseen] = last && ["succeeded", "cancelled"].includes(last.status) ? await db.select({ id: issueComments.id }).from(issueComments)
+            .where(and(eq(issueComments.companyId, issue.companyId), eq(issueComments.issueId, issue.id), eq(issueComments.authorType, "user"),
+              isNull(issueComments.deletedAt), gt(issueComments.createdAt, last.createdAt))).limit(1) : [true];
+          if (!unseen) { result.skipped += 1; continue; }
+        }
       }
       if (issue.conversationAgentId) {
         const lastRun = await getLatestIssueRun(issue.companyId, issue.id);

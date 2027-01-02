@@ -10,7 +10,7 @@ import { githubConfiguredInstructionSources } from "../chat-github-review-policy
 import { resolveGitHubReviewInstructions } from "../chat-channels/github/review-instructions.js";
 import { CONFIGURED_ENVIRONMENT_KEYS } from "../../vendor/paperclip-runner/index.js";
 import { ASSIGNED_MCP_SERVER_NAME } from "../mcp-tool-names.js";
-import { externalConversationStateSql } from "../slack-conversation-state.js";
+import { externalConversationStateSql, isDirectTalkSql } from "../slack-conversation-state.js";
 import { githubBotConnectionIdsForRun } from "../chat-github-tools.js";
 import { boundRunIssueIdSql } from "../run-task-binding.js";
 import { isBrowserUseConnection } from "../browser-use-client.js";
@@ -3067,6 +3067,7 @@ export function createHeartbeatRunPreparation(db: Db) {
         // Select only the public command, never the rest of setup state.
         chatSlackCommand: sql<string | null>`case when ${chatEndpoints.provider} = 'slack' and ${chatEndpoints.status} in ('active', 'verifying') then ${chatEndpoints.setup}->>'command' end`,
         externalConversationState: externalConversationStateSql(),
+        isDirectTalk: isDirectTalkSql(),
         conversationAgentId: issues.conversationAgentId,
         conversationUserId: issues.conversationUserId,
         conversationState: issues.conversationState,
