@@ -4,7 +4,7 @@ import express from "express";
 import request from "supertest";
 import { and, eq } from "drizzle-orm";
 import { beforeAll, expect, it, onTestFinished } from "vitest";
-import { agents, authUsers, boardApiKeys, chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companyMemberships,
+import { agents, agentWakeupRequests, authUsers, boardApiKeys, chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companyMemberships,
   heartbeatRuns, issueComments, issueThreadInteractions, issues } from "@paperclipai/db";
 import { actorMiddleware } from "../../middleware/auth.js";
 import { errorHandler } from "../../middleware/index.js";
@@ -152,7 +152,7 @@ describeEmbeddedPostgres("terminal sessions", () => {
     const [comment] = await db.select().from(issueComments).where(and(eq(issueComments.issueId, session.issueId), eq(issueComments.body, "and run the tests")));
     expect(comment).toMatchObject({ authorType: "user", authorUserId: "owner-user", metadata: null });
     expect(await db.select().from(chatPublications).where(eq(chatPublications.commentId, comment!.id)))
-      .toEqual([expect.objectContaining({ payload: expect.objectContaining({ text: expect.stringContaining("and run the tests") }) })]);
+      .toEqual([expect.objectContaining({ payload: expect.objectContaining({ text: "💻 **Owner User**\n\nand run the tests" }) })]);
 
     await h.deliverMessage({ callbacks: ctx.runtime.configurations.get(ctx.bot.id)!.callbacks, endpointId: ctx.bot.id,
       thread: makeThread({ channelId: "slack:DONE", id: conversation!.externalThreadId, name: "dm", isDM: true }).thread,
@@ -219,6 +219,21 @@ describeEmbeddedPostgres("terminal sessions", () => {
     await db.update(issues).set({ createdByUserId: "owner-user" }).where(eq(issues.id, issueId));
     expect((await ctx.as(token).get(`/api/terminal-sessions/${issueId}/feed`)).status).toBe(403);
     expect((await ctx.as(token).get(ctx.sessionsPath)).body.sessions).toEqual([]);
+  }, 60_000);
+
+  it("takes an answered session up again with the next message", async () => {
+    const ctx = await setup();
+    const token = await ctx.signIn("owner-user");
+    const { issueId } = await ctx.startSession(token);
+    // How an answered chat stands: in review, waiting for the person.
+    await db.update(chatPublications).set({ state: "published" }).where(eq(chatPublications.issueId, issueId));
+    await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.companyId, ctx.companyId));
+    await db.update(issues).set({ status: "in_review", executionRunId: null }).where(eq(issues.id, issueId));
+    await db.update(chatConversations).set({ state: "waiting" }).where(eq(chatConversations.issueId, issueId));
+    expect((await ctx.as(token).post(`/api/issues/${issueId}/comments`, { body: "And now this", clientRequestId: randomUUID() })).status).toBe(201);
+    // Left in review, the end of the next run would call its waiting lost and wake the agent once more.
+    expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0]!.status).not.toBe("in_review");
+    expect((await db.select().from(chatConversations).where(eq(chatConversations.issueId, issueId)))[0]!.state).toBe("active");
   }, 60_000);
 
   it("never issues another kind of key behind a terminal sign-in", async () => {

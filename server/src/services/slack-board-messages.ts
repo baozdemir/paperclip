@@ -138,7 +138,8 @@ export async function mirrorSlackBoardComment(
         payload: projectSafeChatPublication({
           classification: "external",
           source: "explicit_board_send",
-          text: `**${author} (via Paperclip)**\n\n${comment.body}`,
+          // In their own direct messages a person writes from a terminal app; only the bot can post there.
+          text: conversation.isDirectMessage ? `💻 **${author}**\n\n${comment.body}` : `**${author} (via Paperclip)**\n\n${comment.body}`,
         }),
         state: "pending",
       })
